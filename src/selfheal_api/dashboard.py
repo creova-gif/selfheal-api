@@ -121,7 +121,7 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SelfHealAPI Drift Console — {org_id}</title>
+  <title>Datapi SelfHeal Drift Console — {org_id}</title>
   <style>
     :root {{
       --bg: #09090b;
@@ -389,9 +389,9 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
   <main id="main-content" class="container">
     <header class="header">
       <div>
-        <h1 class="title">SelfHealAPI Drift Console</h1>
+        <h1 class="title">Datapi SelfHeal Drift Console</h1>
         <p class="subtitle">
-          Zero-PII Schema Drift Telemetry &amp; Autonomous Remediation —
+          Zero-PII Schema Drift Telemetry &amp; Verified Remediation —
           Org: <span class="mono">{org_id}</span>
         </p>
       </div>

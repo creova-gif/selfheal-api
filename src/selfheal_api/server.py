@@ -508,7 +508,7 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             openapi_doc: dict[str, Any] = {
                 "openapi": "3.1.0",
                 "info": {
-                    "title": "SelfHealAPI Control Plane",
+                    "title": "Datapi SelfHeal Control Plane",
                     "version": SERVER_VERSION,
                 },
                 "paths": {

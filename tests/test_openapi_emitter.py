@@ -178,6 +178,6 @@ def test_emit_openapi_document_assembles_openapi_3_1() -> None:
     default_doc = emit_openapi_document([])
     assert default_doc == {
         "openapi": "3.1.0",
-        "info": {"title": "SelfHealAPI Schemas", "version": "0.2.0"},
+        "info": {"title": "Datapi SelfHeal Schemas", "version": "0.2.0"},
         "components": {"schemas": {}},
     }
