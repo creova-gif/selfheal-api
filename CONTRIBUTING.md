@@ -54,3 +54,7 @@ Before marking a pull request ready for review, verify:
 - [ ] Non-trivial design changes are documented in `docs/adr/` using `docs/adr/000-template.md`.
 - [ ] No `.env` files, API keys, secrets, or PII/PHI fixtures are included in the diff.
 - [ ] Documentation (`README.md`, `CHANGELOG.md`, docstrings) is updated if public APIs or CLI flags changed.
+
+## Code of Conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
