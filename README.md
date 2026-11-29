@@ -1,4 +1,11 @@
-# SelfHealAPI: Self-Maintaining APIs & Autonomous Schema-Drift Engine
+# Datapi SelfHeal: Self-Maintaining APIs & Autonomous Schema-Drift Engine
+
+> **Datapi SelfHeal** is the API reliability and verified-remediation capability
+> within the [Datapi](https://github.com/creova-gif/datapi) ecosystem.
+> *Build APIs. Keep them reliable.* — Detect drift. Verify the fix.
+>
+> (Formerly standalone as "SelfHealAPI"; the repository, license, and
+> `selfheal` CLI/package identifiers are unchanged.)
 
 [![CI](https://github.com/creova-gif/selfheal-api/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/selfheal-api/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
