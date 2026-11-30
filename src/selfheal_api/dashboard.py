@@ -58,6 +58,9 @@ def _render_event_row(event: dict[str, Any]) -> str:
     timestamp = _esc(event.get("timestamp") or event.get("created_at") or "—")
     model_name = _esc(event.get("model_name") or "unknown")
     fingerprint = _esc(event.get("fingerprint") or "—")
+    fingerprint_short = (
+        f"{fingerprint[:18]}…" if len(fingerprint) > 18 else fingerprint
+    )
     drifted = bool(event.get("drifted", event.get("has_drift", False)))
     status_class = "status-drifted" if drifted else "status-ok"
     status_label = "DRIFTED" if drifted else "OK"
@@ -81,7 +84,7 @@ def _render_event_row(event: dict[str, Any]) -> str:
         "<tr>"
         f'<td class="mono">{timestamp}</td>'
         f'<td class="mono">{model_name}</td>'
-        f'<td class="mono">{fingerprint}</td>'
+        f'<td class="mono" title="{fingerprint}">{fingerprint_short}</td>'
         f'<td><span class="badge {status_class}">{status_label}</span></td>'
         f"<td>{fields_summary}</td>"
         f"<td>{pr_cell}</td>"
