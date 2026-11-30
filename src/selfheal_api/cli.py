@@ -252,7 +252,7 @@ def _package_version() -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="selfheal",
-        description="SelfHealAPI schema-drift detection, CST synthesis, and verification CLI",
+        description="Datapi SelfHeal schema-drift detection, CST synthesis, and verification CLI",
     )
     parser.add_argument(
         "-V",

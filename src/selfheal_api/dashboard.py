@@ -58,6 +58,9 @@ def _render_event_row(event: dict[str, Any]) -> str:
     timestamp = _esc(event.get("timestamp") or event.get("created_at") or "—")
     model_name = _esc(event.get("model_name") or "unknown")
     fingerprint = _esc(event.get("fingerprint") or "—")
+    fingerprint_short = (
+        f"{fingerprint[:18]}…" if len(fingerprint) > 18 else fingerprint
+    )
     drifted = bool(event.get("drifted", event.get("has_drift", False)))
     status_class = "status-drifted" if drifted else "status-ok"
     status_label = "DRIFTED" if drifted else "OK"
@@ -81,7 +84,7 @@ def _render_event_row(event: dict[str, Any]) -> str:
         "<tr>"
         f'<td class="mono">{timestamp}</td>'
         f'<td class="mono">{model_name}</td>'
-        f'<td class="mono">{fingerprint}</td>'
+        f'<td class="mono" title="{fingerprint}">{fingerprint_short}</td>'
         f'<td><span class="badge {status_class}">{status_label}</span></td>'
         f"<td>{fields_summary}</td>"
         f"<td>{pr_cell}</td>"
@@ -121,7 +124,7 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SelfHealAPI Drift Console — {org_id}</title>
+  <title>Datapi SelfHeal Drift Console — {org_id}</title>
   <style>
     :root {{
       --bg: #09090b;
@@ -389,9 +392,9 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
   <main id="main-content" class="container">
     <header class="header">
       <div>
-        <h1 class="title">SelfHealAPI Drift Console</h1>
+        <h1 class="title">Datapi SelfHeal Drift Console</h1>
         <p class="subtitle">
-          Zero-PII Schema Drift Telemetry &amp; Autonomous Remediation —
+          Zero-PII Schema Drift Telemetry &amp; Verified Remediation —
           Org: <span class="mono">{org_id}</span>
         </p>
       </div>

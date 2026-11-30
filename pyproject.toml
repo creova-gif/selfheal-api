@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "selfheal-api"
 version = "0.2.0"
-description = "Self-Maintaining APIs & Autonomous Schema-Drift Engine"
+description = "Datapi SelfHeal: schema-drift detection and verified remediation engine"
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.9",

@@ -162,7 +162,7 @@ def emit_openapi_schema_patch(
 def emit_openapi_document(
     specs: list[OpenAPIPatchSpec],
     *,
-    title: str = "SelfHealAPI Schemas",
+    title: str = "Datapi SelfHeal Schemas",
     version: str = "0.2.0",
 ) -> dict[str, Any]:
     """Assemble a valid OpenAPI 3.1.0 document from a list of OpenAPIPatchSpec."""

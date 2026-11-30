@@ -474,7 +474,7 @@ def test_server_ledger_notifier_api_and_dashboard() -> None:
         with urllib.request.urlopen(f"{base_url}/dashboard?org_id=org-dash") as d_resp:
             html_text = d_resp.read().decode("utf-8")
             assert d_resp.status == 200
-            assert "SelfHealAPI Drift Console" in html_text
+            assert "Datapi SelfHeal Drift Console" in html_text
             assert "org-dash" in html_text
             assert "OrderPayload" in html_text
             assert "DRIFTED" in html_text

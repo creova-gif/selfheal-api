@@ -1,4 +1,4 @@
-# SelfHealAPI: Self-Maintaining APIs & Autonomous Schema-Drift Engine
+# Datapi SelfHeal (SelfHealAPI): Schema-Drift Detection & Verified Remediation — Project Spec
 
 - **Model:** Open-Source MIT SDK + Hosted GitHub App ($49-$199/mo)
 - **Thesis Alignment:** #10 Self-Maintaining APIs, #11 Cloud for Small Software

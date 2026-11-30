@@ -58,7 +58,7 @@ def test_render_dashboard_html_displays_metrics_plan_and_events() -> None:
     rendered = render_dashboard_html(snapshot)
 
     assert "<!DOCTYPE html>" in rendered
-    assert "SelfHealAPI Drift Console" in rendered
+    assert "Datapi SelfHeal Drift Console" in rendered
     assert "org_fin_01" in rendered
     assert "Plan: growth" in rendered
     assert "300 req/min" in rendered
