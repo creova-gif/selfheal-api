@@ -351,6 +351,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit diagnostic report as JSON",
     )
+    doctor_p.add_argument(
+        "--deploy-url",
+        default=None,
+        help="Optional hosted base URL to probe /healthz (deploy-config check)",
+    )
 
     init_p = sub.add_parser(
         "init",
@@ -479,6 +484,36 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     healthy = python_ok and pydantic_ok and libcst_ok and db_writable
 
+    # EXP-11/T12: hosted deploy-config check — env *presence* only, never
+    # values. Does not affect `healthy` (OSS installs don't need hosted env).
+    hosted_env_names = (
+        "SELFHEAL_STATE_SECRET",
+        "SELFHEAL_JOBS_TOKEN",
+        "SELFHEAL_DB_PATH",
+        "SELFHEAL_PUBLIC_BASE_URL",
+        "SELFHEAL_GITHUB_APP_ID",
+        "SELFHEAL_GITHUB_APP_PRIVATE_KEY",
+        "SELFHEAL_GITHUB_APP_SLUG",
+        "SELFHEAL_WEBHOOK_SECRET",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+    )
+    deploy_env = {
+        name: {"configured": bool(os.environ.get(name, "").strip())}
+        for name in hosted_env_names
+    }
+    deploy_report: dict[str, Any] = {"env": deploy_env}
+    deploy_url = (args.deploy_url or "").strip().rstrip("/")
+    if deploy_url:
+        healthz_ok = False
+        try:
+            req = urllib.request.Request(f"{deploy_url}/healthz", method="GET")
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                healthz_ok = resp.status == 200
+        except (urllib.error.URLError, OSError, ValueError):
+            healthz_ok = False
+        deploy_report["healthz"] = {"url": deploy_url, "ok": healthz_ok}
+
     if args.json:
         report: dict[str, Any] = {
             "healthy": healthy,
@@ -497,6 +532,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for name, path in binary_paths.items()
             },
             "anthropic_api_key_configured": anthropic_configured,
+            "deploy": deploy_report,
         }
         print(json.dumps(report, indent=2))
     else:
@@ -517,6 +553,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"[{'ok' if anthropic_configured else 'unset'}] ANTHROPIC_API_KEY "
             f"({'configured' if anthropic_configured else 'not configured'})"
         )
+        missing_env = [
+            name for name, info in deploy_env.items() if not info["configured"]
+        ]
+        lines.append(
+            "[deploy] hosted env: "
+            + ("all configured" if not missing_env else f"missing {missing_env}")
+        )
+        if "healthz" in deploy_report:
+            hz = deploy_report["healthz"]
+            lines.append(
+                f"[{'ok' if hz['ok'] else 'FAIL'}] deploy /healthz "
+                f"({hz['url']})"
+            )
         print("\n".join(lines))
 
     return 0 if healthy else 1
