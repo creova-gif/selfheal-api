@@ -24,7 +24,7 @@ and lists the external-account steps that remain before public launch.
 
 | Step | Where | Blocks |
 | --- | --- | --- |
-| PyPI trusted publisher | pypi.org → publishing → pending publisher for `selfheal-api` (workflow `release.yml`, environment `pypi`) | `git tag v0.3.0 && git push --tags` |
+| PyPI trusted publisher | pypi.org → publishing → pending publisher for `datapi-selfheal` (workflow `release.yml`, environment `pypi`) | `git tag v0.3.0 && git push --tags` |
 | GitHub Pages | Repo Settings → Pages → Source: "GitHub Actions" | `site/` landing page deploy |
 | GitHub App | Register app (contents:write, pull_requests:write, metadata), set `SELFHEAL_GITHUB_APP_*` secrets | Hosted install flow + auto-heal PRs |
 | Stripe | Account + Pro/Team prices; set `STRIPE_*` env | Billing routes |

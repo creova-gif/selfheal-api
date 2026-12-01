@@ -47,7 +47,7 @@ Modern integrations break silently when upstream webhooks or REST APIs rename fi
 Requires **Python 3.12+**. From PyPI:
 
 ```bash
-pip install selfheal-api
+pip install datapi-selfheal
 ```
 
 Or from source:

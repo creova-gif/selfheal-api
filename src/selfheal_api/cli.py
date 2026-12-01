@@ -251,10 +251,19 @@ def _open_github_pr(
 
 
 def _package_version() -> str:
+    for dist_name in ("datapi-selfheal", "selfheal-api"):
+        try:
+            return importlib.metadata.version(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
     try:
-        return importlib.metadata.version("selfheal-api")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.2.0"
+        mod = importlib.import_module("selfheal_api")
+        version = getattr(mod, "__version__", None)
+        if isinstance(version, str):
+            return version
+    except ImportError:
+        pass
+    return "unknown"
 
 
 def build_parser() -> argparse.ArgumentParser:

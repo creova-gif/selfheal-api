@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-12-01
 
+> **Distribution rename:** the PyPI package is published as `datapi-selfheal`
+> (the `selfheal-api` name is owned by an unrelated project). Import package
+> (`selfheal_api`), CLI (`selfheal`, `selfheal-server`), and repo name are
+> unchanged — only `pip install <name>` differs.
+
 ### Added — Hosted Launch Expansion (EXP-6..EXP-21)
 
 - **GitHub App control plane (EXP-6/EXP-7)**: RS256 app JWT auth (`github_jwt.py`, zero runtime deps), installation-token exchange with caching, install-state nonce flow, org provisioning, `shk_*` org API keys, and repo bindings.

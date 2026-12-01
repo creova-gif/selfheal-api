@@ -20,7 +20,7 @@ Entitlements map to `BillingStore` plan limits (`billing.py`).
 
 ## Packaging
 
-- Independently installable: `pip install selfheal-api` (PyPI, T11).
+- Independently installable: `pip install datapi-selfheal` (PyPI, T11).
 - Integrated Datapi capability: hosted control plane is the same codebase —
   `selfheal-server` binary.
 
