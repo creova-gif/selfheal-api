@@ -234,6 +234,7 @@ class RemediationPipeline:
                 head=pr_head,
                 base=req.base_branch,
                 body=pr_body,
+                draft=True,
             )
             raw_url = pr_payload.get("html_url")
             pr_url = str(raw_url) if isinstance(raw_url, str) and raw_url else None

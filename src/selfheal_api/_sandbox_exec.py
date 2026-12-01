@@ -89,6 +89,7 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
     result.update(
         {
             "patched_source": patch_result.patched_source,
+            "patch_applied": patch_result.applied,
             "zod_adapter": synthesize_zod_preprocessor(patch_result.plan),
             "openapi_yaml": emit_openapi_schema_patch(
                 model_cls, patch_result.plan

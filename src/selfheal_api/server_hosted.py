@@ -89,6 +89,20 @@ class HostedStateStore:
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (org_id, repo)
             );
+            CREATE TABLE IF NOT EXISTS autoheal_runs (
+                run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                org_id TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                model_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                original_source TEXT NOT NULL,
+                status TEXT NOT NULL,
+                pr_url TEXT,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_autoheal_runs_lookup
+                ON autoheal_runs(org_id, repo, model_name, run_id DESC);
             """
         )
         self._conn.commit()
@@ -301,6 +315,64 @@ class HostedStateStore:
             }
             for r in rows
         ]
+
+    def record_repair_run(
+        self,
+        *,
+        org_id: str,
+        repo: str,
+        model_name: str,
+        model_path: str,
+        fingerprint: str,
+        original_source: str,
+        status: str,
+        pr_url: str | None = None,
+    ) -> int:
+        """Persist an auto-heal run for revert provenance; returns run_id."""
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO autoheal_runs"
+                " (org_id, repo, model_name, model_path, fingerprint,"
+                "  original_source, status, pr_url, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    org_id,
+                    repo,
+                    model_name,
+                    model_path,
+                    fingerprint,
+                    original_source,
+                    status,
+                    pr_url,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def latest_pr_opened_run(
+        self, org_id: str, repo: str, model_name: str
+    ) -> dict[str, Any] | None:
+        """Most recent ``pr_opened`` auto-heal run for revert lookups."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT run_id, model_path, fingerprint, original_source, pr_url"
+                " FROM autoheal_runs"
+                " WHERE org_id = ? AND repo = ? AND model_name = ?"
+                " AND status = 'pr_opened'"
+                " ORDER BY run_id DESC LIMIT 1",
+                (org_id, repo, model_name),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "run_id": int(row[0]),
+            "model_path": str(row[1]),
+            "fingerprint": str(row[2]),
+            "original_source": str(row[3]),
+            "pr_url": str(row[4]) if row[4] is not None else None,
+        }
 
     def begin_idempotency(self, key: str, ttl: float = 3600.0) -> bool:
         """Claim an idempotency key; False if already claimed within TTL."""
@@ -833,6 +905,155 @@ def _handle_jobs_digest(handler: SelfHealRequestHandler) -> None:
     _json(handler, HTTPStatus.OK, result)
 
 
+def _handle_jobs_revert(handler: SelfHealRequestHandler) -> None:
+    """POST /jobs/revert — open a draft PR restoring pre-remediation source."""
+    jobs_token = getattr(handler.server, "jobs_token", "") or ""
+    if not jobs_token:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    if not _RATE_LIMITER.allow(f"jobs-revert:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if not hmac.compare_digest(_bearer_token(handler), jobs_token):
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+        return
+    idem_key = handler.headers.get("Idempotency-Key", "").strip()
+    store: HostedStateStore = handler.server.hosted_store
+    if idem_key:
+        prior = store.get_idempotency(idem_key)
+        if prior is not None:
+            _json(handler, HTTPStatus.OK, {**prior, "deduplicated": True})
+            return
+        if not store.begin_idempotency(idem_key):
+            _json(handler, HTTPStatus.CONFLICT, {"error": "request in progress"})
+            return
+
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    org_id = str(body.get("org_id") or "").strip()
+    repo = str(body.get("repo") or "").strip()
+    model_name = str(body.get("model_name") or "").strip()
+    if not org_id or not repo or not model_name:
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "expected {org_id, repo, model_name}"},
+        )
+        return
+
+    run_row = store.latest_pr_opened_run(org_id, repo, model_name)
+    if run_row is None:
+        result = {
+            "reverted": False,
+            "error": "no pr_opened auto-heal run found",
+        }
+        if idem_key:
+            store.finish_idempotency(idem_key, result)
+        _json(handler, HTTPStatus.NOT_FOUND, result)
+        return
+
+    auth = getattr(handler.server, "github_app_auth", None)
+    if auth is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    binding = store.get_repo_binding(org_id, repo)
+    if binding is None:
+        _json(handler, HTTPStatus.NOT_FOUND, {"error": "no repo binding"})
+        return
+    if "/" not in repo:
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "repo must be owner/name"})
+        return
+    owner, repo_name = repo.split("/", 1)
+    installation_id = int(binding["installation_id"])
+    base_branch = str(binding["base_branch"])
+    model_path = run_row["model_path"]
+    fingerprint = run_row["fingerprint"]
+
+    try:
+        base_sha = auth.get_branch_sha(
+            installation_id, owner, repo_name, base_branch
+        )
+        commit = auth.get_commit(installation_id, owner, repo_name, base_sha)
+        tree_obj = commit.get("tree") if isinstance(commit, dict) else None
+        base_tree_sha = (
+            str(tree_obj.get("sha"))
+            if isinstance(tree_obj, dict) and tree_obj.get("sha")
+            else ""
+        )
+        if not base_tree_sha:
+            raise ValueError("base commit missing tree.sha")
+        blob_sha = auth.create_blob(
+            installation_id,
+            owner,
+            repo_name,
+            run_row["original_source"].encode("utf-8"),
+        )
+        tree_sha = auth.create_tree(
+            installation_id,
+            owner,
+            repo_name,
+            base_tree_sha,
+            [
+                {
+                    "path": model_path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": blob_sha,
+                }
+            ],
+        )
+        revert_sha = auth.create_commit(
+            installation_id,
+            owner,
+            repo_name,
+            f"revert(selfheal): restore {model_name} schema",
+            tree_sha,
+            [base_sha],
+        )
+        revert_ref = (
+            f"selfheal-revert/{model_name.lower()}-{fingerprint[:8]}"
+        )
+        auth.create_ref(installation_id, owner, repo_name, revert_ref, revert_sha)
+        client = auth.client_for_installation(installation_id)
+        pr_payload = client.open_pull_request(
+            owner=owner,
+            repo=repo_name,
+            title=f"revert(selfheal): restore {model_name} schema",
+            head=revert_ref,
+            base=base_branch,
+            body=(
+                "## SelfHeal Revert\n\n"
+                f"Restores `{model_path}` to the pre-remediation source "
+                f"from auto-heal run `{run_row['run_id']}` "
+                f"(fingerprint `{fingerprint}`).\n\n"
+                f"Original remediation PR: {run_row.get('pr_url') or 'n/a'}\n"
+            ),
+            draft=True,
+        )
+        raw_url = pr_payload.get("html_url")
+        pr_url = str(raw_url) if isinstance(raw_url, str) and raw_url else None
+    except Exception as exc:  # noqa: BLE001 - report provider failure
+        logger.warning("jobs_revert failed org=%s repo=%s: %s", org_id, repo, exc)
+        result = {"reverted": False, "error": "revert_failed", "detail": str(exc)[:300]}
+        if idem_key:
+            store.finish_idempotency(idem_key, result)
+        _json(handler, HTTPStatus.BAD_GATEWAY, result)
+        return
+
+    result = {
+        "reverted": True,
+        "org_id": org_id,
+        "repo": repo,
+        "model_name": model_name,
+        "run_id": run_row["run_id"],
+        "pr_url": pr_url,
+    }
+    if idem_key:
+        store.finish_idempotency(idem_key, result)
+    _json(handler, HTTPStatus.OK, result)
+
+
 def run_org_digests(
     server: Any, *, days: float = 7.0, org_id: str | None = None
 ) -> dict[str, Any]:
@@ -923,7 +1144,12 @@ def _handle_org_settings_patch(
     body = _read_json_body(handler)
     if body is None:
         return
-    allowed = {"auto_heal_enabled", "alert_email", "pagerduty_routing_key"}
+    allowed = {
+        "auto_heal_enabled",
+        "auto_heal_allowed_kinds",
+        "alert_email",
+        "pagerduty_routing_key",
+    }
     unknown = set(body) - allowed
     if unknown:
         _json(
@@ -940,6 +1166,17 @@ def _handle_org_settings_patch(
             {"error": "auto_heal_enabled must be a boolean"},
         )
         return
+    allowed_kinds = body.get("auto_heal_allowed_kinds")
+    if allowed_kinds is not None and (
+        not isinstance(allowed_kinds, list)
+        or not all(isinstance(k, str) for k in allowed_kinds)
+    ):
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "auto_heal_allowed_kinds must be a list of strings"},
+        )
+        return
     for field in ("alert_email", "pagerduty_routing_key"):
         value = body.get(field)
         if value is not None and not isinstance(value, str):
@@ -953,6 +1190,7 @@ def _handle_org_settings_patch(
     record = registry.update_org_settings(
         org_id,
         auto_heal_enabled=auto_heal,
+        auto_heal_allowed_kinds=allowed_kinds,
         alert_email=body.get("alert_email"),
         pagerduty_routing_key=body.get("pagerduty_routing_key"),
     )
@@ -965,6 +1203,7 @@ def _handle_org_settings_patch(
         {
             "org_id": org_id,
             "auto_heal_enabled": record.auto_heal_enabled,
+            "auto_heal_allowed_kinds": list(record.auto_heal_allowed_kinds),
             "alert_email": record.alert_email,
             "pagerduty_routing_key_set": record.pagerduty_routing_key is not None,
         },
@@ -1044,6 +1283,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "POST" and path == "/jobs/digest":
         _handle_jobs_digest(handler)
+        return True
+    if method == "POST" and path == "/jobs/revert":
+        _handle_jobs_revert(handler)
         return True
     if method == "PATCH" and path.startswith("/orgs/"):
         rest = path[len("/orgs/") :]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -266,7 +267,7 @@ def test_remediation_concurrent_duplicate_fingerprint_deduplicates() -> None:
     barrier = threading.Barrier(2)
     first_entered = threading.Event()
 
-    def _slow_open_pr(**kwargs: str) -> dict[str, object]:
+    def _slow_open_pr(**kwargs: Any) -> dict[str, object]:
         if not first_entered.is_set():
             first_entered.set()
             time.sleep(0.05)
@@ -327,7 +328,7 @@ def test_remediation_concurrent_distinct_fingerprints_respect_quota() -> None:
 
     original_open = github.open_pull_request
 
-    def _slow_open_pr(**kwargs: str) -> dict[str, object]:
+    def _slow_open_pr(**kwargs: Any) -> dict[str, object]:
         time.sleep(0.05)
         return original_open(**kwargs)
 

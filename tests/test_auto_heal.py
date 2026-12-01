@@ -74,6 +74,47 @@ class _FakeGitHubAuth:
         self.clients.append(client)
         return client
 
+    # --- git-data surface used by /jobs/revert ---
+
+    def get_branch_sha(
+        self, installation_id: int, owner: str, repo: str, branch: str
+    ) -> str:
+        return "basecommitsha"
+
+    def get_commit(
+        self, installation_id: int, owner: str, repo: str, commit_sha: str
+    ) -> dict[str, Any]:
+        return {"sha": commit_sha, "tree": {"sha": "basetreesha"}}
+
+    def create_blob(
+        self, installation_id: int, owner: str, repo: str, content: bytes
+    ) -> str:
+        return "blobsha"
+
+    def create_tree(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        base_tree_sha: str,
+        entries: list[dict[str, Any]],
+    ) -> str:
+        return "treesha"
+
+    def create_commit(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        message: str,
+        tree_sha: str,
+        parent_shas: list[str],
+    ) -> str:
+        return "newcommitsha"
+
+    def create_ref(self, installation_id: int, owner: str, repo: str, ref: str, sha: str) -> None:
+        return None
+
 
 def _stores() -> dict[str, Any]:
     billing = BillingStore(db_path=":memory:")
@@ -88,7 +129,9 @@ def _stores() -> dict[str, Any]:
             repositories=("acme/widgets",),
         )
     )
-    installations.update_org_settings("acme", auto_heal_enabled=True)
+    installations.update_org_settings(
+        "acme", auto_heal_enabled=True, auto_heal_allowed_kinds=["type_mismatch"]
+    )
     hosted.upsert_repo_binding(
         org_id="acme",
         installation_id=4242,
@@ -230,6 +273,7 @@ def test_runner_opens_pr_and_notifies() -> None:
     prs = auth.clients[0].opened_prs
     assert len(prs) == 1
     assert prs[0]["base"] == "main"
+    assert prs[0]["draft"] is True
     assert "OrderEvent" in prs[0]["title"]
     assert "type_mismatch" in prs[0]["body"]
     summary = stores["ledger"].get_org_summary("acme")
@@ -312,6 +356,50 @@ def test_runner_no_drift_records_event() -> None:
     outcome = runner.run(_job(drifted_payload=dict(CLEAN_PAYLOAD)))
 
     assert outcome.status == "no_drift"
+    assert auth.clients == []
+
+
+def test_runner_escalates_high_impact_without_authorization() -> None:
+    """EXP-18: type_mismatch is high-impact; no allowed_kinds -> escalate."""
+    stores = _stores()
+    stores["installations"].update_org_settings(
+        "acme", auto_heal_allowed_kinds=[]
+    )
+    notifier = MockAlertNotifier()
+    auth = _auth_with_model()
+    runner = _runner(stores, auth, notifier)
+
+    outcome = runner.run(_job())
+
+    assert outcome.status == "escalated"
+    assert "type_mismatch" in outcome.detail
+    assert auth.clients == []
+    assert len(notifier.alerts) == 1
+    assert notifier.alerts[0].pr_url is None
+    # Provenance row recorded for audit/revert lookups.
+    run = stores["hosted"].latest_pr_opened_run("acme", "acme/widgets", "OrderEvent")
+    assert run is None  # escalated runs are not pr_opened
+
+
+def test_runner_escalates_when_patch_is_noop() -> None:
+    """EXP-18: drift that produces no model change escalates, no PR."""
+    stores = _stores()
+    auth = _auth_with_model()
+    runner = _runner(stores, auth)
+
+    outcome = runner.run(
+        _job(
+            drifted_payload={
+                "order_id": "o-1",
+                "amount": 9.99,
+                "currency": "USD",
+                "note": "hi",
+                "surprise": 1,
+            }
+        )
+    )
+
+    assert outcome.status == "escalated"
     assert auth.clients == []
 
 
@@ -540,6 +628,65 @@ def test_drift_webhook_unknown_model_without_auto_heal_still_404(
             headers={"X-SelfHeal-Org": "acme"},
         )
         assert status == 404
+
+
+def test_jobs_revert_opens_draft_revert_pr() -> None:
+    with _running_server() as (server, base):
+        server.jobs_token = "jobs-secret"
+        auth = _auth_with_model()
+        server.github_app_auth = auth
+        server.hosted_store.upsert_repo_binding(
+            org_id="acme",
+            installation_id=77,
+            repo="acme/widgets",
+            base_branch="main",
+            models_map={"OrderEvent": "models/order.py"},
+        )
+        server.hosted_store.record_repair_run(
+            org_id="acme",
+            repo="acme/widgets",
+            model_name="OrderEvent",
+            model_path="models/order.py",
+            fingerprint="abc123",
+            original_source=MODEL_SOURCE,
+            status="pr_opened",
+            pr_url="https://github.com/acme/widgets/pull/1",
+        )
+
+        status, body = _request(
+            "POST",
+            f"{base}/jobs/revert",
+            {"org_id": "acme", "repo": "acme/widgets", "model_name": "OrderEvent"},
+            token="jobs-secret",
+        )
+        assert status == 200
+        assert body["reverted"] is True
+        assert body["pr_url"]
+        prs = auth.clients[0].opened_prs
+        assert len(prs) == 1
+        assert prs[0]["draft"] is True
+        assert prs[0]["head"].startswith("selfheal-revert/orderevent-")
+        assert "revert" in prs[0]["title"]
+
+
+def test_jobs_revert_requires_token_and_run() -> None:
+    with _running_server() as (server, base):
+        server.jobs_token = "jobs-secret"
+        status, _ = _request(
+            "POST",
+            f"{base}/jobs/revert",
+            {"org_id": "acme", "repo": "acme/widgets", "model_name": "OrderEvent"},
+        )
+        assert status == 401
+
+        status, body = _request(
+            "POST",
+            f"{base}/jobs/revert",
+            {"org_id": "acme", "repo": "acme/widgets", "model_name": "OrderEvent"},
+            token="jobs-secret",
+        )
+        assert status == 404
+        assert body["reverted"] is False
 
 
 _PKCS8_PEM = """-----BEGIN PRIVATE KEY-----

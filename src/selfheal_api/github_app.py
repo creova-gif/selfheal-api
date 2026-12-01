@@ -47,6 +47,7 @@ class InstallationRecord(BaseModel):
     repositories: tuple[str, ...] = ()
     suspended: bool = False
     auto_heal_enabled: bool = False
+    auto_heal_allowed_kinds: tuple[str, ...] = ()
     installed_by: str | None = None
     alert_email: str | None = None
     pagerduty_routing_key: str | None = None
@@ -106,14 +107,31 @@ class InstallationRegistry:
                 "pagerduty_routing_key",
                 "ALTER TABLE installations ADD COLUMN pagerduty_routing_key TEXT",
             ),
+            (
+                "auto_heal_allowed_kinds",
+                "ALTER TABLE installations ADD COLUMN auto_heal_allowed_kinds TEXT",
+            ),
         ):
             if column not in existing:
                 self._conn.execute(ddl)
 
     _SELECT_COLS = (
         "installation_id, org_id, account_login, repositories_json, suspended,"
-        " auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key"
+        " auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,"
+        " pagerduty_routing_key"
     )
+
+    @staticmethod
+    def _parse_kinds_column(value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        try:
+            parsed = json.loads(str(value))
+        except (json.JSONDecodeError, TypeError):
+            return ()
+        if not isinstance(parsed, list):
+            return ()
+        return tuple(str(item) for item in parsed)
 
     @staticmethod
     def _row_to_record(row: tuple[Any, ...]) -> InstallationRecord:
@@ -126,10 +144,13 @@ class InstallationRegistry:
             repositories=repos,
             suspended=bool(int(row[4])),
             auto_heal_enabled=bool(int(row[5])) if len(row) > 5 else False,
-            installed_by=str(row[6]) if len(row) > 6 and row[6] is not None else None,
-            alert_email=str(row[7]) if len(row) > 7 and row[7] is not None else None,
+            auto_heal_allowed_kinds=InstallationRegistry._parse_kinds_column(
+                row[6] if len(row) > 6 else None
+            ),
+            installed_by=str(row[7]) if len(row) > 7 and row[7] is not None else None,
+            alert_email=str(row[8]) if len(row) > 8 and row[8] is not None else None,
             pagerduty_routing_key=(
-                str(row[8]) if len(row) > 8 and row[8] is not None else None
+                str(row[9]) if len(row) > 9 and row[9] is not None else None
             ),
         )
 
@@ -185,7 +206,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -208,7 +230,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -235,7 +258,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -261,7 +285,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -285,6 +310,7 @@ class InstallationRegistry:
         alert_email: str | None = None,
         pagerduty_routing_key: str | None = None,
         auto_heal_enabled: bool | None = None,
+        auto_heal_allowed_kinds: list[str] | tuple[str, ...] | None = None,
         installed_by: str | None = None,
     ) -> InstallationRecord | None:
         """Update per-org alerting/automation settings; None leaves unchanged."""
@@ -299,6 +325,9 @@ class InstallationRegistry:
         if auto_heal_enabled is not None:
             sets.append("auto_heal_enabled = ?")
             params.append(1 if auto_heal_enabled else 0)
+        if auto_heal_allowed_kinds is not None:
+            sets.append("auto_heal_allowed_kinds = ?")
+            params.append(json.dumps(sorted(set(auto_heal_allowed_kinds))))
         if installed_by is not None:
             sets.append("installed_by = ?")
             params.append(installed_by)
@@ -320,7 +349,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE org_id = ?
                 """,
@@ -334,7 +364,8 @@ class InstallationRegistry:
             row = self._conn.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
-                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
+                    auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
+                    pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -541,6 +572,7 @@ class GitHubAppClient(Protocol):
         head: str,
         base: str,
         body: str = "",
+        draft: bool = False,
     ) -> dict[str, Any]:
         """Open a pull request and return the GitHub PR payload."""
         ...
@@ -561,6 +593,7 @@ class MockGitHubAppClient:
         head: str,
         base: str,
         body: str = "",
+        draft: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             number = len(self.opened_prs) + 1
@@ -573,6 +606,7 @@ class MockGitHubAppClient:
                 "head": head,
                 "base": base,
                 "body": body,
+                "draft": draft,
                 "state": "open",
             }
             self.opened_prs.append(pr)
@@ -619,6 +653,7 @@ class UrllibGitHubAppClient:
         head: str,
         base: str,
         body: str = "",
+        draft: bool = False,
     ) -> dict[str, Any]:
         _validate_slug(owner, "owner")
         _validate_slug(repo, "repo")
@@ -629,6 +664,7 @@ class UrllibGitHubAppClient:
                 "head": head,
                 "base": base,
                 "body": body,
+                "draft": draft,
             }
         ).encode("utf-8")
         request = urllib.request.Request(
@@ -846,6 +882,23 @@ class GitHubAppAuth:
         if not isinstance(sha, str) or not sha:
             raise GitHubAPIError("git ref response missing object.sha")
         return sha
+
+    def get_commit(
+        self, installation_id: int, owner: str, repo: str, commit_sha: str
+    ) -> dict[str, Any]:
+        """Fetch a commit object (tree SHA, parents) via the git-data API."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        if not commit_sha or ".." in commit_sha:
+            raise ValueError(f"Invalid commit sha: {commit_sha!r}")
+        payload = self._repo_request(
+            installation_id,
+            "GET",
+            f"/repos/{owner}/{repo}/git/commits/{urllib.parse.quote(commit_sha, safe='')}",
+        )
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("git commit response was not a JSON object")
+        return payload
 
     def get_file(
         self,

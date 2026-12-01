@@ -31,6 +31,12 @@ from selfheal_api.server_hosted import HostedStateStore
 
 logger = logging.getLogger(__name__)
 
+# EXP-18: breaking-change drift kinds require explicit per-org authorization
+# (``auto_heal_allowed_kinds``) before an auto-heal PR may be opened.
+HIGH_IMPACT_KINDS = frozenset(
+    {"type_mismatch", "invalid_json", "missing_field", "nullability_drift"}
+)
+
 
 class AutoHealJob(BaseModel):
     """Queued auto-heal work item. References repo+model, not live classes."""
@@ -125,6 +131,52 @@ class HostedAutoHealRunner:
         self._lock = threading.Lock()
         self._in_flight: set[tuple[str, str, str]] = set()
         self._completed_prs: dict[tuple[str, str, str], str] = {}
+
+    def _escalate(
+        self,
+        job: AutoHealJob,
+        fingerprint: str,
+        issue_kinds: list[str],
+        model_source: str,
+        model_path: str,
+        detail: str,
+    ) -> None:
+        """EXP-18: record + notify a held remediation; never opens a PR."""
+        issue_count = len(issue_kinds)
+        self.drift_ledger.record_event(
+            org_id=job.org_id,
+            model_name=job.model_name,
+            fingerprint=fingerprint,
+            has_drift=True,
+            issue_count=issue_count,
+            issue_kinds=tuple(issue_kinds),
+        )
+        self.hosted_store.record_repair_run(
+            org_id=job.org_id,
+            repo=job.repo,
+            model_name=job.model_name,
+            model_path=model_path,
+            fingerprint=fingerprint,
+            original_source=model_source,
+            status="escalated",
+        )
+        if self.notifier is not None:
+            self.notifier.notify(
+                DriftAlert(
+                    org_id=job.org_id,
+                    model_name=job.model_name,
+                    fingerprint=fingerprint,
+                    issue_count=issue_count,
+                    issue_kinds=tuple(issue_kinds),
+                )
+            )
+        logger.info(
+            "autoheal escalated org=%s model=%s fingerprint=%s: %s",
+            job.org_id,
+            job.model_name,
+            fingerprint[:12],
+            detail,
+        )
 
     def _quota_reject(
         self, org_id: str, model_name: str, in_flight_count: int = 0
@@ -269,6 +321,24 @@ class HostedAutoHealRunner:
                 detail=f"No schema drift for {job.model_name}",
             )
 
+        # EXP-18 gate 1: high-impact drift kinds need explicit org authorization.
+        unauthorized = (set(issue_kinds) & HIGH_IMPACT_KINDS) - set(
+            record.auto_heal_allowed_kinds
+        )
+        if unauthorized:
+            detail = (
+                "high-impact drift kinds require authorization: "
+                + ", ".join(sorted(unauthorized))
+            )
+            self._escalate(
+                job, fingerprint, issue_kinds, model_source, model_path, detail
+            )
+            return AutoHealOutcome(
+                status="escalated",
+                fingerprint=fingerprint,
+                detail=detail,
+            )
+
         dedup_key = (job.org_id, job.model_name, fingerprint)
         with self._lock:
             if dedup_key in self._completed_prs:
@@ -293,19 +363,25 @@ class HostedAutoHealRunner:
             self._in_flight.add(dedup_key)
 
         try:
-            if not result.get("verify_passed"):
-                self.drift_ledger.record_event(
-                    org_id=job.org_id,
-                    model_name=job.model_name,
-                    fingerprint=fingerprint,
-                    has_drift=True,
-                    issue_count=int(result.get("issue_count") or len(issue_kinds)),
-                    issue_kinds=tuple(issue_kinds),
+            # EXP-18 gate 2: below confidence (unverified or no-op patch)
+            # escalates to a human — notify + hold, no PR.
+            if not result.get("verify_passed") or not result.get("patch_applied"):
+                detail = str(
+                    result.get("verify_error")
+                    or "patch did not modify the model"
+                )[:300]
+                self._escalate(
+                    job,
+                    fingerprint,
+                    issue_kinds,
+                    model_source,
+                    model_path,
+                    detail,
                 )
                 return AutoHealOutcome(
-                    status="failed_verification",
+                    status="escalated",
                     fingerprint=fingerprint,
-                    detail=str(result.get("verify_error") or "verification failed")[:300],
+                    detail=detail,
                 )
 
             client = self.github_auth.client_for_installation(
@@ -323,6 +399,7 @@ class HostedAutoHealRunner:
                 head=pr_head,
                 base=binding["base_branch"],
                 body=pr_body,
+                draft=True,
             )
             raw_url = pr_payload.get("html_url")
             pr_url = (
@@ -340,6 +417,16 @@ class HostedAutoHealRunner:
             )
             with self._lock:
                 self._completed_prs[dedup_key] = pr_url or ""
+            self.hosted_store.record_repair_run(
+                org_id=job.org_id,
+                repo=job.repo,
+                model_name=job.model_name,
+                model_path=model_path,
+                fingerprint=fingerprint,
+                original_source=model_source,
+                status="pr_opened",
+                pr_url=pr_url,
+            )
 
             if self.notifier is not None:
                 self.notifier.notify(
@@ -385,6 +472,7 @@ class AutoHealWorker:
         "source_invalid",
         "source_fetch_failed",
         "sandbox_error",
+        "escalated",
         "failed_verification",
         "rejected_installation",
         "rejected_quota",
