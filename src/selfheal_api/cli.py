@@ -758,6 +758,9 @@ def _cmd_connect(args: argparse.Namespace) -> int:
     print("Export it for SelfHeal commands:")
     print(f"  export SELFHEAL_API_KEY='{api_key}'")
     print("  export SELFHEAL_API_BASE_URL='" + server + "'")
+    print()
+    print("Open the integration console (exchanges the key for a session):")
+    print(f"  {server}/console?key={api_key}")
     return 0
 
 

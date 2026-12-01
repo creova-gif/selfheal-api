@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from email.message import Message
 from typing import Any
 
 from selfheal_api.billing import PlanTier, SubscriptionState
@@ -166,3 +167,191 @@ def test_portal_not_configured() -> None:
         )
         status, _ = _request("POST", f"{base}/billing/portal-session", token=key)
         assert status == 503
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _raw_get(
+    url: str, cookie: str | None = None
+) -> tuple[int, Message, bytes]:
+    headers = {"Cookie": cookie} if cookie else {}
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with _OPENER.open(req, timeout=5.0) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers, exc.read()
+
+
+def _console_cookie(base: str, key: str) -> str:
+    status, headers, _ = _raw_get(f"{base}/console?key={key}")
+    assert status == 302
+    assert headers["Location"] == "/console"
+    set_cookie = headers["Set-Cookie"]
+    assert "selfheal_console=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "SameSite=Strict" in set_cookie
+    return set_cookie.split(";", 1)[0]
+
+
+def test_console_key_signin_sets_session_cookie() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        key = _api_key(server, base)
+        cookie = _console_cookie(base, key)
+        status, _, body = _raw_get(f"{base}/console", cookie=cookie)
+        assert status == 200
+        assert b"Datapi SelfHeal Integration Console" in body
+        # billing panel hidden when Stripe is not configured
+        assert b"/billing/upgrade" not in body
+
+
+def test_console_rejects_invalid_key_and_tampered_cookie() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        key = _api_key(server, base)
+        status, _, _ = _raw_get(f"{base}/console?key=shk_bogus")
+        assert status == 401
+        cookie = _console_cookie(base, key)
+        name, _, value = cookie.partition("=")
+        tampered = f"{name}={value[:-4]}dead"
+        status, _, _ = _raw_get(f"{base}/console", cookie=tampered)
+        assert status == 401
+        status, _, _ = _raw_get(f"{base}/console")
+        assert status == 401
+
+
+def test_console_renders_billing_notice_and_upgrade_panel() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        server.stripe_api = _FakeStripe()
+        server.stripe_price_ids = {"pro": "price_pro_49", "team": "price_team_199"}
+        key = _api_key(server, base)
+        cookie = _console_cookie(base, key)
+        status, _, body = _raw_get(f"{base}/console?billing=success", cookie=cookie)
+        assert status == 200
+        assert b"Subscription activated" in body
+        assert b"/billing/upgrade?plan=pro" in body
+        assert b"/billing/upgrade?plan=team" in body
+        status, _, body = _raw_get(f"{base}/console?billing=cancel", cookie=cookie)
+        assert b"Checkout canceled" in body
+
+
+def test_billing_upgrade_redirects_to_stripe_checkout() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        fake = _FakeStripe()
+        server.stripe_api = fake
+        server.stripe_price_ids = {"pro": "price_pro_49", "team": "price_team_199"}
+        server.public_base_url = "https://selfheal.example.com"
+        key = _api_key(server, base)
+        cookie = _console_cookie(base, key)
+        status, headers, _ = _raw_get(
+            f"{base}/billing/upgrade?plan=pro", cookie=cookie
+        )
+        assert status == 302
+        assert headers["Location"].startswith("https://stripe.test/")
+        path, params = fake.calls[-1]
+        assert path == "/v1/checkout/sessions"
+        assert params["metadata[plan]"] == "pro"
+        assert "/console?billing=success" in params["success_url"]
+        assert "/console?billing=cancel" in params["cancel_url"]
+
+
+def test_billing_upgrade_subscribed_redirects_to_portal() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        fake = _FakeStripe()
+        server.stripe_api = fake
+        server.stripe_price_ids = {"pro": "price_pro_49", "team": "price_team_199"}
+        server.billing_store.upsert_subscription(
+            SubscriptionState(
+                org_id="acme",
+                plan=PlanTier.PRO,
+                status="active",
+                stripe_customer_id="cus_1",
+            )
+        )
+        key = _api_key(server, base)
+        cookie = _console_cookie(base, key)
+        status, headers, _ = _raw_get(
+            f"{base}/billing/upgrade?plan=team", cookie=cookie
+        )
+        assert status == 302
+        assert headers["Location"].startswith("https://stripe.test/")
+        # portal session created, NOT a second checkout session
+        assert fake.calls[-1][0] == "/v1/billing_portal/sessions"
+        assert all(c[0] != "/v1/checkout/sessions" for c in fake.calls)
+
+
+def test_billing_manage_redirects_and_no_subscription_fallback() -> None:
+    with _running_server() as (server, base):
+        server.state_secret = "s3cret"
+        server.stripe_api = _FakeStripe()
+        key = _api_key(server, base)
+        cookie = _console_cookie(base, key)
+        status, headers, _ = _raw_get(f"{base}/billing/manage", cookie=cookie)
+        assert status == 302
+        assert headers["Location"] == "/console?billing=no_subscription"
+        server.billing_store.upsert_subscription(
+            SubscriptionState(
+                org_id="acme",
+                plan=PlanTier.PRO,
+                status="active",
+                stripe_customer_id="cus_9",
+            )
+        )
+        status, headers, _ = _raw_get(f"{base}/billing/manage", cookie=cookie)
+        assert status == 302
+        assert headers["Location"].startswith("https://stripe.test/")
+
+
+def test_checkout_session_rejects_when_already_subscribed() -> None:
+    with _running_server() as (server, base):
+        fake = _FakeStripe()
+        server.stripe_api = fake
+        server.stripe_price_ids = {"pro": "price_pro_49", "team": "price_team_199"}
+        key = _api_key(server, base)
+        server.billing_store.upsert_subscription(
+            SubscriptionState(
+                org_id="acme",
+                plan=PlanTier.PRO,
+                status="active",
+                stripe_customer_id="cus_1",
+            )
+        )
+        status, payload = _request(
+            "POST", f"{base}/billing/checkout-session", {"plan": "team"}, token=key
+        )
+        assert status == 409
+        assert payload["error"] == "already_subscribed"
+        assert payload["portal_url"].startswith("https://stripe.test/")
+        # no checkout session was created
+        assert all(c[0] != "/v1/checkout/sessions" for c in fake.calls)
+
+
+def test_paid_limits_require_active_subscription_status() -> None:
+    with _running_server() as (server, _base):
+        store = server.billing_store
+        for status_value, expected_rpm in (
+            ("active", 120),
+            ("trialing", 120),
+            ("past_due", 120),
+            ("incomplete", 30),
+            ("incomplete_expired", 30),
+            ("canceled", 30),
+            ("unpaid", 30),
+        ):
+            store.upsert_subscription(
+                SubscriptionState(
+                    org_id="acme", plan=PlanTier.PRO, status=status_value
+                )
+            )
+            limits = store.get_limits("acme")
+            assert limits.max_requests_per_minute == expected_rpm, status_value

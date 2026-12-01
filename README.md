@@ -198,7 +198,8 @@ Endpoints:
 - `POST /webhooks/drift`: multi-tenant drift ingestion with HMAC verification, rate limiting, and Slack/webhook alerting.
 - `POST /webhooks/stripe` & `POST /webhooks/github`: Stripe billing and GitHub App installation webhook handlers.
 - `GET /dashboard`: WCAG 2.1 AA self-contained, CSP-strict HTML5 Drift Console with audit export links.
-- `GET /console`: per-org integration health console (monitored dependencies, drift events, remediation proposals, verification evidence, PR status, spec-watch panels) scoped by `shk_*` API key.
+- `GET /console`: per-org integration health console (monitored dependencies, drift events, remediation proposals, verification evidence, PR status, spec-watch panels, self-serve billing). Auth via `shk_*` bearer, or `GET /console?key=<shk_…>` once to mint an HttpOnly session cookie for browser use.
+- `GET /billing/upgrade?plan=pro|team` and `GET /billing/manage`: browser redirects into Stripe Checkout / Billing Portal (console-session or bearer auth). `POST /billing/checkout-session` & `POST /billing/portal-session` remain the JSON API equivalents.
 - `GET /api/v1/events` (`?limit=...&offset=...&model=...`), `GET /api/v1/events/export` (`?format=csv|jsonl`), and `GET /api/v1/summary`: SQLite WAL zero-PII drift event ledger and audit export APIs.
 - `POST /jobs/digest`, `POST /jobs/spec-watch`, `POST /jobs/revert`: jobs-token-guarded schedulers and the auto-heal revert path.
 - `POST /orgs/<id>/install`, `POST /orgs/<id>/connect`, `POST /orgs/<id>/billing/*`: GitHub App install flow, repo binding + API keys, and Stripe checkout/portal.

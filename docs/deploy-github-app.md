@@ -105,9 +105,24 @@ edit) — the webhook resolves plan tier from `lookup_key` or
 
 ### Test
 
-`POST /billing/checkout-session` with an org API key → complete a Stripe
-test-mode checkout → confirm the org's plan flips in
-`GET /console` / billing state.
+The console has a self-serve billing card (shown when `STRIPE_*` is
+configured): **Upgrade to Pro/Team** and **Manage billing** buttons hit
+`GET /billing/upgrade?plan=…` / `GET /billing/manage`, which redirect
+into Stripe Checkout / the Billing Portal. Checkout success/cancel
+return to `/console?billing=success|cancel` and render a notice banner.
+Re-checkout while subscribed is guarded — it routes to the portal
+instead of creating a duplicate subscription. Paid limits require an
+`active`/`trialing`/`past_due` subscription status.
+
+To exercise it in a browser: `GET /console?key=<shk_…>` exchanges the API
+key for an HttpOnly SameSite=Strict session cookie (12h), then redirects
+to `/console`. `selfheal connect` prints this URL. Note the key appears
+in the URL once — treat it like a password and don't share the link.
+
+API equivalents (bearer auth, JSON responses):
+`POST /billing/checkout-session` `{"plan": "pro"|"team"}` →
+`{checkout_url, session_id}` (409 `already_subscribed` + `portal_url` if
+active), `POST /billing/portal-session` → `{portal_url}`.
 
 ---
 

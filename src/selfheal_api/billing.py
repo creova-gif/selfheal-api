@@ -241,9 +241,11 @@ class BillingStore:
             self._conn.commit()
         return state.model_copy()
 
+    _PAID_ACTIVE_STATUSES = {"active", "trialing", "past_due"}
+
     def get_limits(self, org_id: str) -> PlanLimits:
         sub = self.get_subscription(org_id)
-        if sub.status in {"canceled", "unpaid"}:
+        if sub.status not in self._PAID_ACTIVE_STATUSES:
             return PLAN_CATALOG[PlanTier.FREE]
         return PLAN_CATALOG[sub.plan]
 

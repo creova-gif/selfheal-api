@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.parse
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -725,6 +726,71 @@ def _hosted_configured(handler: SelfHealRequestHandler) -> bool:
     return _app_slug(handler) is not None and _state_secret(handler) is not None
 
 
+_CONSOLE_COOKIE = "selfheal_console"
+_CONSOLE_SESSION_TTL_SECONDS = 12 * 3600
+_PAID_ACTIVE_STATUSES = {"active", "trialing", "past_due"}
+
+
+def _console_cookie_value(handler: SelfHealRequestHandler, org_id: str) -> str:
+    """Mint a signed console-session cookie value: ``org.exp.sig``."""
+    secret = _state_secret(handler)
+    assert secret is not None
+    exp = int(time.time()) + _CONSOLE_SESSION_TTL_SECONDS
+    sig = hmac.new(
+        secret.encode("utf-8"), f"console:{org_id}:{exp}".encode(), hashlib.sha256
+    ).hexdigest()[:32]
+    return f"{org_id}.{exp}.{sig}"
+
+
+def _console_session_org(handler: SelfHealRequestHandler) -> str | None:
+    """Return the org_id from a valid console-session cookie, else None."""
+    secret = _state_secret(handler)
+    if secret is None:
+        return None
+    raw = handler.headers.get("Cookie", "")
+    if not raw:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(raw)
+    except Exception:
+        return None
+    morsel = jar.get(_CONSOLE_COOKIE)
+    if morsel is None:
+        return None
+    parts = morsel.value.split(".")
+    if len(parts) != 3:
+        return None
+    org_id, exp_raw, sig = parts
+    if not _ORG_ID_RE.match(org_id) or not exp_raw.isdigit():
+        return None
+    exp = int(exp_raw)
+    if exp <= int(time.time()):
+        return None
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        f"console:{org_id}:{exp}".encode(),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+    if not hmac.compare_digest(expected, sig):
+        return None
+    return org_id
+
+
+def _require_console_org(handler: SelfHealRequestHandler) -> str | None:
+    """Console auth: ``shk_*`` bearer OR a valid console-session cookie."""
+    token = _bearer_token(handler)
+    if token:
+        org_id = handler.server.hosted_store.lookup_api_key(token)
+        if org_id is not None:
+            return org_id
+    org_id = _console_session_org(handler)
+    if org_id is None:
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+        return None
+    return org_id
+
+
 def _sign_state(handler: SelfHealRequestHandler, nonce: str, org_id: str) -> str:
     secret = _state_secret(handler)
     assert secret is not None
@@ -972,37 +1038,17 @@ def _handle_connect_bind(handler: SelfHealRequestHandler) -> None:
     )
 
 
-def _handle_billing_checkout(handler: SelfHealRequestHandler) -> None:
-    org_id = _require_api_key(handler)
-    if org_id is None:
-        return
-    if not _RATE_LIMITER.allow(f"billing-checkout:{org_id}"):
-        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
-        return
+def _stripe_checkout_session(
+    handler: SelfHealRequestHandler, org_id: str, plan: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Create a Stripe Checkout Session; returns ``(session, error_code)``."""
     stripe_api = getattr(handler.server, "stripe_api", None)
     if stripe_api is None:
-        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
-        return
-    body = _read_json_body(handler)
-    if body is None:
-        return
-    plan = str(body.get("plan") or "").strip().lower()
+        return None, "not_configured"
     price_ids = getattr(handler.server, "stripe_price_ids", {}) or {}
-    if plan == "free":
-        _json(
-            handler,
-            HTTPStatus.BAD_REQUEST,
-            {"error": "free plan has no checkout; use portal to manage"},
-        )
-        return
     price_id = price_ids.get(plan, "")
     if not price_id:
-        _json(
-            handler,
-            HTTPStatus.BAD_REQUEST,
-            {"error": f"unknown or unconfigured plan: {plan!r}"},
-        )
-        return
+        return None, "unknown_plan"
     base = getattr(handler.server, "public_base_url", "http://127.0.0.1:8080")
     try:
         session = stripe_api.post_form(
@@ -1016,21 +1062,96 @@ def _handle_billing_checkout(handler: SelfHealRequestHandler) -> None:
                 "subscription_data[metadata][plan]": plan,
                 "line_items[0][price]": price_id,
                 "line_items[0][quantity]": "1",
-                "success_url": f"{base}/dashboard?org_id={org_id}&billing=success",
-                "cancel_url": f"{base}/dashboard?org_id={org_id}&billing=cancel",
+                "success_url": f"{base}/console?billing=success",
+                "cancel_url": f"{base}/console?billing=cancel",
             },
         )
     except StripeAPIError:
-        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
-        return
+        return None, "billing_provider_error"
     url = session.get("url")
     if not isinstance(url, str) or not url:
-        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
+        return None, "billing_provider_error"
+    return session, None
+
+
+def _stripe_portal_url(handler: SelfHealRequestHandler, org_id: str) -> str | None:
+    """Create a Stripe Billing Portal session; returns the URL or None."""
+    stripe_api = getattr(handler.server, "stripe_api", None)
+    if stripe_api is None:
+        return None
+    sub = handler.server.billing_store.get_subscription(org_id)
+    customer_id = sub.stripe_customer_id
+    if not customer_id:
+        return None
+    base = getattr(handler.server, "public_base_url", "http://127.0.0.1:8080")
+    try:
+        session = stripe_api.post_form(
+            "/v1/billing_portal/sessions",
+            {
+                "customer": customer_id,
+                "return_url": f"{base}/console",
+            },
+        )
+    except StripeAPIError:
+        return None
+    url = session.get("url")
+    return url if isinstance(url, str) and url else None
+
+
+def _has_active_paid_subscription(handler: SelfHealRequestHandler, org_id: str) -> bool:
+    sub = handler.server.billing_store.get_subscription(org_id)
+    return sub.status in _PAID_ACTIVE_STATUSES and sub.plan.value != "free"
+
+
+def _handle_billing_checkout(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"billing-checkout:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if getattr(handler.server, "stripe_api", None) is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    plan = str(body.get("plan") or "").strip().lower()
+    if plan == "free":
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "free plan has no checkout; use portal to manage"},
+        )
+        return
+    if _has_active_paid_subscription(handler, org_id):
+        portal_url = _stripe_portal_url(handler, org_id)
+        _json(
+            handler,
+            HTTPStatus.CONFLICT,
+            {
+                "error": "already_subscribed",
+                "detail": "org already has an active paid subscription; "
+                "use the billing portal to change plans",
+                "portal_url": portal_url,
+            },
+        )
+        return
+    session, err = _stripe_checkout_session(handler, org_id, plan)
+    if err == "unknown_plan":
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": f"unknown or unconfigured plan: {plan!r}"},
+        )
+        return
+    if session is None:
+        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": err or "billing_provider_error"})
         return
     _json(
         handler,
         HTTPStatus.OK,
-        {"checkout_url": url, "session_id": session.get("id")},
+        {"checkout_url": session.get("url"), "session_id": session.get("id")},
     )
 
 
@@ -1041,36 +1162,62 @@ def _handle_billing_portal(handler: SelfHealRequestHandler) -> None:
     if not _RATE_LIMITER.allow(f"billing-portal:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
-    stripe_api = getattr(handler.server, "stripe_api", None)
-    if stripe_api is None:
+    if getattr(handler.server, "stripe_api", None) is None:
         _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
         return
-    sub = handler.server.billing_store.get_subscription(org_id)
-    customer_id = sub.stripe_customer_id
-    if not customer_id:
+    url = _stripe_portal_url(handler, org_id)
+    if url is None:
         _json(
             handler,
             HTTPStatus.CONFLICT,
             {"error": "no stripe customer for org; complete checkout first"},
         )
         return
-    base = getattr(handler.server, "public_base_url", "http://127.0.0.1:8080")
-    try:
-        session = stripe_api.post_form(
-            "/v1/billing_portal/sessions",
-            {
-                "customer": customer_id,
-                "return_url": f"{base}/dashboard?org_id={org_id}",
-            },
-        )
-    except StripeAPIError:
-        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
-        return
-    url = session.get("url")
-    if not isinstance(url, str) or not url:
-        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
-        return
     _json(handler, HTTPStatus.OK, {"portal_url": url})
+
+
+def _handle_billing_upgrade(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
+    """GET /billing/upgrade?plan=pro|team — browser checkout redirect.
+
+    Accepts the console-session cookie (or ``shk_*`` bearer) so the
+    self-serve billing card on ``/console`` works without JavaScript.
+    """
+    org_id = _require_console_org(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"billing-upgrade:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if getattr(handler.server, "stripe_api", None) is None:
+        _redirect(handler, "/console?billing=error")
+        return
+    plan_vals = query.get("plan")
+    plan = plan_vals[0].strip().lower() if plan_vals else ""
+    if plan not in {"pro", "team"}:
+        _redirect(handler, "/console?billing=error")
+        return
+    if _has_active_paid_subscription(handler, org_id):
+        portal_url = _stripe_portal_url(handler, org_id)
+        _redirect(handler, portal_url or "/console?billing=error")
+        return
+    session, _err = _stripe_checkout_session(handler, org_id, plan)
+    url = session.get("url") if session else None
+    _redirect(handler, url if isinstance(url, str) and url else "/console?billing=error")
+
+
+def _handle_billing_manage(handler: SelfHealRequestHandler) -> None:
+    """GET /billing/manage — browser redirect to the Stripe portal."""
+    org_id = _require_console_org(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"billing-manage:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if getattr(handler.server, "stripe_api", None) is None:
+        _redirect(handler, "/console?billing=error")
+        return
+    url = _stripe_portal_url(handler, org_id)
+    _redirect(handler, url or "/console?billing=no_subscription")
 
 
 def _handle_jobs_digest(handler: SelfHealRequestHandler) -> None:
@@ -1544,13 +1691,54 @@ def _handle_jobs_spec_watch(handler: SelfHealRequestHandler) -> None:
     _json(handler, HTTPStatus.OK, summary)
 
 
+_BILLING_NOTICES = {
+    "success": "Subscription activated — your plan is now live.",
+    "cancel": "Checkout canceled — no charge was made.",
+    "no_subscription": "No billing account yet — choose a plan below.",
+    "error": "Billing is unavailable right now — please try again later.",
+}
+
+
+def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> None:
+    """GET /console?key=shk_… — exchange an API key for a session cookie.
+
+    Browsers cannot send ``Authorization`` headers on navigation, so the
+    console offers a one-time key exchange: validate the key, set an
+    HttpOnly SameSite=Strict cookie, and redirect to the clean URL.
+    """
+    if not _RATE_LIMITER.allow(f"console-signin:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    org_id = handler.server.hosted_store.lookup_api_key(token)
+    if org_id is None:
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
+        return
+    if _state_secret(handler) is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    value = _console_cookie_value(handler, org_id)
+    base = getattr(handler.server, "public_base_url", "") or ""
+    secure_attr = "; Secure" if base.startswith("https://") else ""
+    handler.send_response(HTTPStatus.FOUND.value)
+    handler.send_header("Location", "/console")
+    handler.send_header(
+        "Set-Cookie",
+        f"{_CONSOLE_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict;"
+        f" Max-Age={_CONSOLE_SESSION_TTL_SECONDS}{secure_attr}",
+    )
+    handler.send_header("X-Request-Id", handler._get_request_id())
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+
+
 def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
     """GET /console — per-org integration health console (EXP-15).
 
-    Authenticated by ``shk_*`` bearer key; the key's org is authoritative.
-    An optional ``org_id`` query param must match the key's org (else 403).
+    Authenticated by ``shk_*`` bearer key or a console-session cookie;
+    the credential's org is authoritative. An optional ``org_id`` query
+    param must match (else 403).
     """
-    org_id = _require_api_key(handler)
+    org_id = _require_console_org(handler)
     if org_id is None:
         return
     requested = query.get("org_id")
@@ -1572,6 +1760,9 @@ def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]
     )
     rm = compute_remediation_metrics(org_runs, org_events)
 
+    billing_vals = query.get("billing")
+    billing_notice = billing_vals[0].strip() if billing_vals else ""
+
     snap = ConsoleSnapshot(
         org_id=org_id,
         plan=str(sub.plan),
@@ -1585,6 +1776,9 @@ def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]
         ttr_seconds_mean=rm.ttr_seconds_mean,
         watched_specs=store.list_watched_specs(org_id),
         spec_events=store.list_spec_events(org_id, limit=20),
+        subscription_status=sub.status,
+        billing_configured=getattr(handler.server, "stripe_api", None) is not None,
+        billing_notice=_BILLING_NOTICES.get(billing_notice),
     )
     _html(handler, HTTPStatus.OK, render_console_html(snap))
 
@@ -1606,7 +1800,17 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         _handle_install_done(handler)
         return True
     if method == "GET" and path in {"/console", "/console/"}:
+        key_vals = query.get("key")
+        if key_vals and key_vals[0].strip():
+            _handle_console_key_signin(handler, key_vals[0].strip())
+            return True
         _handle_console(handler, query)
+        return True
+    if method == "GET" and path == "/billing/upgrade":
+        _handle_billing_upgrade(handler, query)
+        return True
+    if method == "GET" and path == "/billing/manage":
+        _handle_billing_manage(handler)
         return True
     if method == "POST" and path == "/connect/exchange":
         _handle_connect_exchange(handler)

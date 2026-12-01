@@ -296,6 +296,44 @@ _DATA_PI_CSS = """
       background: var(--wash);
       font-weight: 600;
     }
+
+    /* Billing — self-serve upgrade/manage entry points */
+    .notice {
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 13px;
+      margin-bottom: 20px;
+      border: 1px solid var(--rule);
+      background: var(--paper);
+      color: var(--ink);
+    }
+    .notice-ok { border-color: var(--success); color: var(--success); }
+    .notice-warn { border-color: var(--warning); color: var(--warning); }
+    .billing-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 16px 20px;
+    }
+    .billing-status {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .billing-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+    .btn-primary {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 12px;
+      text-decoration: none;
+    }
+    .btn-primary:hover { filter: brightness(1.1); }
     .icon {
       width: 15px;
       height: 15px;
@@ -321,6 +359,7 @@ _DATA_PI_CSS = """
         --warning: #e0a458;
         --danger: #e5646e;
       }
+      .btn-primary { color: #0e1117; }
     }
 """
 
@@ -423,6 +462,9 @@ class ConsoleSnapshot(BaseModel, frozen=True):
     ttr_seconds_mean: float | None = None
     watched_specs: list[dict[str, Any]] = Field(default_factory=list)
     spec_events: list[dict[str, Any]] = Field(default_factory=list)
+    subscription_status: str = "active"
+    billing_configured: bool = False
+    billing_notice: str | None = None
 
 
 _STATUS_BADGE_CLASS = {
@@ -563,6 +605,48 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
     regression_rate_label = _pct(snapshot.regression_rate)
     ttr_label = _secs(snapshot.ttr_seconds_mean)
 
+    notice_html = ""
+    if snapshot.billing_notice:
+        notice_kind = (
+            "notice-ok"
+            if snapshot.billing_notice.startswith("Subscription activated")
+            else "notice-warn"
+        )
+        notice_html = (
+            f'<div class="notice {notice_kind}">{_esc(snapshot.billing_notice)}</div>'
+        )
+
+    plan_key = snapshot.plan.strip().lower()
+    paid_active = (
+        snapshot.billing_configured
+        and plan_key in {"pro", "team"}
+        and snapshot.subscription_status in {"active", "trialing", "past_due"}
+    )
+    billing_panel_html = ""
+    if snapshot.billing_configured:
+        if paid_active:
+            billing_panel_html = f"""
+    <section class="panel" aria-label="Billing">
+      <div class="billing-row">
+        <span class="badge badge-pr">Plan: {plan}</span>
+        <span class="billing-status mono">{_esc(snapshot.subscription_status)}</span>
+        <span class="billing-actions">
+          <a class="btn-primary" href="/billing/manage">Manage billing</a>
+        </span>
+      </div>
+    </section>"""
+        else:
+            billing_panel_html = f"""
+    <section class="panel" aria-label="Billing">
+      <div class="billing-row">
+        <span class="badge">Plan: {plan}</span>
+        <span class="billing-actions">
+          <a class="btn-primary" href="/billing/upgrade?plan=pro">Upgrade to Pro · $49/mo</a>
+          <a class="action-link" href="/billing/upgrade?plan=team">Upgrade to Team · $199/mo</a>
+        </span>
+      </div>
+    </section>"""
+
     if snapshot.bindings:
         bindings_rows = "\n".join(
             _render_binding_row(b) for b in snapshot.bindings
@@ -647,6 +731,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
     <p class="subtitle">
       Monitored dependencies, drift events &amp; verified remediation
     </p>
+    {notice_html}
 
     <section class="quota-bar" aria-label="Integration Health">
       <div class="quota-pill">Drift Rate:<strong>{drift_rate}</strong></div>
@@ -675,6 +760,8 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
         <div class="card-value">{_esc(len(snapshot.repair_runs))}</div>
       </article>
     </section>
+
+    {billing_panel_html}
 
     <section class="panel" aria-label="Monitored Dependencies">
       <div class="panel-header">
