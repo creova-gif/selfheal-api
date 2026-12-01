@@ -777,6 +777,16 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
+    def do_PATCH(self) -> None:
+        if server_hosted.dispatch(self):
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def do_DELETE(self) -> None:
+        if server_hosted.dispatch(self):
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
     def _sync_tenant_limits(self, org_id: str, tenant: TenantState | None = None) -> None:
         target = tenant or self.server.registry.get_tenant(org_id)
         if target is None:

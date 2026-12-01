@@ -14,6 +14,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -379,6 +381,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional output file path; prints to stdout if omitted",
     )
+
+    connect_p = sub.add_parser(
+        "connect",
+        help="Exchange a GitHub App install token for an org API key and link this repo",
+    )
+    connect_p.add_argument(
+        "--token",
+        required=True,
+        help="One-time install token from the SelfHeal install flow (sit_*)",
+    )
+    connect_p.add_argument(
+        "--server",
+        default=None,
+        help="Control-plane base URL (default: SELFHEAL_API_BASE_URL or http://127.0.0.1:8080)",
+    )
+    connect_p.add_argument(
+        "--config",
+        default="selfheal.config.json",
+        help="Path to selfheal.config.json to merge org settings into",
+    )
     return parser
 
 
@@ -538,6 +560,81 @@ def _cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _http_json(
+    method: str, url: str, body: dict[str, Any] | None = None, token: str | None = None
+) -> tuple[int, dict[str, Any]]:
+    """Minimal JSON HTTP client (stdlib only, consistent with zero-dep posture)."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8")
+        try:
+            payload: dict[str, Any] = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            payload = {"error": raw[:200]}
+        return exc.code, payload
+
+
+def _cmd_connect(args: argparse.Namespace) -> int:
+    """Exchange an install token for an org API key and persist org settings."""
+    server = (args.server or os.environ.get("SELFHEAL_API_BASE_URL") or "").strip()
+    server = server or "http://127.0.0.1:8080"
+    server = server.rstrip("/")
+
+    status, payload = _http_json(
+        "POST", f"{server}/connect/exchange", {"install_token": args.token}
+    )
+    if status != 200:
+        detail = payload.get("error", f"HTTP {status}")
+        print(f"error: connect exchange failed: {detail}", file=sys.stderr)
+        return 1
+    org_id = str(payload.get("org_id") or "")
+    api_key = str(payload.get("api_key") or "")
+    if not org_id or not api_key:
+        print("error: malformed exchange response", file=sys.stderr)
+        return 1
+
+    vstatus, _ = _http_json("GET", f"{server}/connect/verify", token=api_key)
+    if vstatus != 200:
+        print("error: post-connect verify failed; key may be invalid", file=sys.stderr)
+        return 1
+
+    config_path = Path(args.config)
+    existing: dict[str, Any] = {}
+    if config_path.is_file():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (json.JSONDecodeError, OSError):
+            existing = {}
+    org_cfg = existing.get("org")
+    if not isinstance(org_cfg, dict):
+        org_cfg = {}
+    org_cfg["org_id"] = org_id
+    org_cfg["api_base_url"] = server
+    existing["org"] = org_cfg
+    _atomic_write(config_path, json.dumps(existing, indent=2) + "\n")
+
+    print(f"Connected org '{org_id}' to {server}")
+    print(f"Wrote org settings to {config_path}")
+    print()
+    print("Org API key (shown once — store it now):")
+    print(f"  {api_key}")
+    print()
+    print("Export it for SelfHeal commands:")
+    print(f"  export SELFHEAL_API_KEY='{api_key}'")
+    print("  export SELFHEAL_API_BASE_URL='" + server + "'")
+    return 0
+
+
 def _cmd_schema(args: argparse.Namespace) -> int:
     """Emit JSON Schema, OpenAPI 3.1, or Zod preprocessor for a Pydantic model."""
     try:
@@ -575,6 +672,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_init(args)
     if args.command == "schema":
         return _cmd_schema(args)
+    if args.command == "connect":
+        return _cmd_connect(args)
 
     try:
         model_path, model_cls = _load_model_from_spec(args.model)

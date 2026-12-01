@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
@@ -60,6 +61,24 @@ class HostedStateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_install_tokens_org
                 ON install_tokens(org_id, installation_id);
+            CREATE TABLE IF NOT EXISTS api_keys (
+                key_id TEXT PRIMARY KEY,
+                key_hash TEXT NOT NULL UNIQUE,
+                org_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                revoked_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_keys_org
+                ON api_keys(org_id);
+            CREATE TABLE IF NOT EXISTS repo_bindings (
+                org_id TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                installation_id INTEGER NOT NULL,
+                base_branch TEXT NOT NULL,
+                models_map_json TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (org_id, repo)
+            );
             """
         )
         self._conn.commit()
@@ -156,6 +175,122 @@ class HostedStateStore:
                 (org_id, installation_id),
             ).fetchone()
         return row is not None
+
+    def issue_api_key(self, org_id: str) -> tuple[str, str]:
+        """Mint an org API key; returns (key_id, raw ``shk_*`` key) once."""
+        key_id = "key_" + secrets.token_hex(8)
+        raw = "shk_" + secrets.token_hex(16)
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO api_keys (key_id, key_hash, org_id, created_at, revoked_at)"
+                " VALUES (?, ?, ?, ?, NULL)",
+                (key_id, self._hash(raw), org_id, now),
+            )
+            self._conn.commit()
+        return key_id, raw
+
+    def lookup_api_key(self, raw: str) -> str | None:
+        """Return org_id for a valid, unrevoked ``shk_*`` key, else None."""
+        if not raw.startswith("shk_"):
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT org_id FROM api_keys"
+                " WHERE key_hash = ? AND revoked_at IS NULL",
+                (self._hash(raw),),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def revoke_api_key(self, org_id: str, key_id: str) -> bool:
+        """Revoke a key owned by ``org_id``. Returns True if a row was revoked."""
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE api_keys SET revoked_at = ?"
+                " WHERE key_id = ? AND org_id = ? AND revoked_at IS NULL",
+                (now, key_id, org_id),
+            )
+            self._conn.commit()
+        return cur.rowcount == 1
+
+    def revoke_key_by_hash(self, raw: str) -> bool:
+        """Revoke the key matching ``raw`` (used by rotate)."""
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE api_keys SET revoked_at = ?"
+                " WHERE key_hash = ? AND revoked_at IS NULL",
+                (now, self._hash(raw)),
+            )
+            self._conn.commit()
+        return cur.rowcount == 1
+
+    def upsert_repo_binding(
+        self,
+        org_id: str,
+        installation_id: int,
+        repo: str,
+        base_branch: str,
+        models_map: dict[str, str],
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO repo_bindings"
+                " (org_id, repo, installation_id, base_branch, models_map_json, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(org_id, repo) DO UPDATE SET"
+                " installation_id = excluded.installation_id,"
+                " base_branch = excluded.base_branch,"
+                " models_map_json = excluded.models_map_json,"
+                " updated_at = excluded.updated_at",
+                (
+                    org_id,
+                    repo,
+                    installation_id,
+                    base_branch,
+                    json.dumps(models_map, sort_keys=True),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def get_repo_binding(
+        self, org_id: str, repo: str
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT installation_id, base_branch, models_map_json, updated_at"
+                " FROM repo_bindings WHERE org_id = ? AND repo = ?",
+                (org_id, repo),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "installation_id": int(row[0]),
+            "base_branch": str(row[1]),
+            "models_map": json.loads(str(row[2])),
+            "updated_at": float(row[3]),
+        }
+
+    def list_repo_bindings(self, org_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT repo, installation_id, base_branch, models_map_json, updated_at"
+                " FROM repo_bindings WHERE org_id = ? ORDER BY repo",
+                (org_id,),
+            ).fetchall()
+        return [
+            {
+                "repo": str(r[0]),
+                "installation_id": int(r[1]),
+                "base_branch": str(r[2]),
+                "models_map": json.loads(str(r[3])),
+                "updated_at": float(r[4]),
+            }
+            for r in rows
+        ]
 
     def ping(self) -> bool:
         try:
@@ -332,6 +467,179 @@ def _handle_install_callback(
     _redirect(handler, f"/install/done#token={urllib.parse.quote(install_token, safe='')}")
 
 
+def _read_json_body(handler: SelfHealRequestHandler) -> dict[str, Any] | None:
+    """Read + parse a JSON object body; sends 400 and returns None on failure."""
+    length = handler.headers.get("Content-Length")
+    try:
+        size = int(length) if length else 0
+    except ValueError:
+        size = 0
+    if size <= 0 or size > 64 * 1024:
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "invalid body"})
+        return None
+    try:
+        body: Any = json.loads(handler.rfile.read(size).decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "invalid JSON body"})
+        return None
+    if not isinstance(body, dict):
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "expected JSON object"})
+        return None
+    return body
+
+
+def _bearer_token(handler: SelfHealRequestHandler) -> str:
+    auth = handler.headers.get("Authorization", "").strip()
+    if auth.startswith("Bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _require_api_key(handler: SelfHealRequestHandler) -> str | None:
+    """Authenticate via ``shk_*`` bearer; returns org_id or None (401 sent)."""
+    token = _bearer_token(handler)
+    org_id = handler.server.hosted_store.lookup_api_key(token)
+    if org_id is None:
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
+        return None
+    return org_id
+
+
+def _handle_connect_exchange(handler: SelfHealRequestHandler) -> None:
+    if not _RATE_LIMITER.allow(f"connect-exchange:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    install_token = str(body.get("install_token") or "").strip()
+    if not install_token:
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "missing install_token"})
+        return
+    store: HostedStateStore = handler.server.hosted_store
+    consumed = store.consume_install_token(install_token)
+    if consumed is None:
+        _json(
+            handler,
+            HTTPStatus.UNAUTHORIZED,
+            {"error": "install token invalid, expired, or already used"},
+        )
+        return
+    org_id, installation_id = consumed
+    key_id, api_key = store.issue_api_key(org_id)
+    _json(
+        handler,
+        HTTPStatus.OK,
+        {
+            "org_id": org_id,
+            "api_key": api_key,
+            "key_id": key_id,
+            "installation_id": installation_id,
+        },
+    )
+
+
+def _handle_connect_verify(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is not None:
+        _json(handler, HTTPStatus.OK, {"org_id": org_id})
+
+
+def _handle_connect_rotate(handler: SelfHealRequestHandler) -> None:
+    token = _bearer_token(handler)
+    org_id = handler.server.hosted_store.lookup_api_key(token)
+    if org_id is None:
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
+        return
+    if not _RATE_LIMITER.allow(f"connect-rotate:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    store: HostedStateStore = handler.server.hosted_store
+    store.revoke_key_by_hash(token)
+    key_id, api_key = store.issue_api_key(org_id)
+    _json(handler, HTTPStatus.OK, {"org_id": org_id, "api_key": api_key, "key_id": key_id})
+
+
+def _handle_connect_key_delete(
+    handler: SelfHealRequestHandler, key_id: str
+) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    store: HostedStateStore = handler.server.hosted_store
+    if not store.revoke_api_key(org_id, key_id):
+        _json(handler, HTTPStatus.NOT_FOUND, {"error": "key not found"})
+        return
+    _json(handler, HTTPStatus.OK, {"revoked": True, "key_id": key_id})
+
+
+def _handle_connect_bind(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"connect-bind:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    installation_raw = body.get("installation_id")
+    repo = str(body.get("repo") or "").strip()
+    base_branch = str(body.get("base_branch") or "").strip() or "main"
+    models_map = body.get("models_map") or {}
+    if (
+        not isinstance(installation_raw, int)
+        or isinstance(installation_raw, bool)
+        or installation_raw <= 0
+        or not repo
+        or len(repo) > 256
+        or not isinstance(models_map, dict)
+        or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in models_map.items()
+        )
+    ):
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {
+                "error": "expected {installation_id:int, repo:str, "
+                "base_branch?:str, models_map?:{name:path}}"
+            },
+        )
+        return
+    store: HostedStateStore = handler.server.hosted_store
+    registry = handler.server.installation_registry
+    installation = registry.get_by_installation(installation_raw)
+    owns_via_registry = (
+        installation is not None and installation.org_id == org_id
+    )
+    owns_via_token = store.org_owns_installation(org_id, installation_raw)
+    if not (owns_via_registry or owns_via_token):
+        _json(
+            handler,
+            HTTPStatus.FORBIDDEN,
+            {"error": "installation_id is not bound to this org"},
+        )
+        return
+    store.upsert_repo_binding(
+        org_id=org_id,
+        installation_id=installation_raw,
+        repo=repo,
+        base_branch=base_branch,
+        models_map=dict(models_map),
+    )
+    _json(
+        handler,
+        HTTPStatus.OK,
+        {
+            "bound": True,
+            "org_id": org_id,
+            "repo": repo,
+            "installation_id": installation_raw,
+        },
+    )
+
+
 def _handle_install_done(handler: SelfHealRequestHandler) -> None:
     html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -385,4 +693,21 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
     if method == "GET" and path == "/install/done":
         _handle_install_done(handler)
         return True
+    if method == "POST" and path == "/connect/exchange":
+        _handle_connect_exchange(handler)
+        return True
+    if method == "GET" and path == "/connect/verify":
+        _handle_connect_verify(handler)
+        return True
+    if method == "POST" and path == "/connect/rotate":
+        _handle_connect_rotate(handler)
+        return True
+    if method == "POST" and path == "/connect/bind":
+        _handle_connect_bind(handler)
+        return True
+    if method == "DELETE" and path.startswith("/connect/keys/"):
+        key_id = urllib.parse.unquote(path[len("/connect/keys/") :]).strip("/")
+        if key_id:
+            _handle_connect_key_delete(handler, key_id)
+            return True
     return False
