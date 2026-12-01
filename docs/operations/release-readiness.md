@@ -1,0 +1,49 @@
+# Release Readiness Assessment — v0.3.0
+
+Date: 2026-12-01 · HEAD: `3874316` · Status: **release candidate — credential-gated launch**
+
+This document distinguishes verified implementation from planned functionality
+and lists the external-account steps that remain before public launch.
+
+## Verified locally (evidence-backed)
+
+| Area | Evidence |
+| --- | --- |
+| Detection engine | 40/40 mutation benchmark, 100% recall + verification pass (`tests/test_drift_and_patch.py`) |
+| Zero-PII boundary | `PrimitiveKind` redaction; LLM fallback receives structure only |
+| Verified remediation | `verify_patch` + `mypy --strict --shadow-file` + `pytest` gate; sandboxed subprocess for hosted auto-heal |
+| Hosted control plane | GitHub App auth (RS256 JWT), install flow, `shk_*` keys, repo bindings, Stripe billing, notifiers, digest, spec-watch, `/jobs/revert` |
+| Safety gates | Draft-only PRs, high-impact kind authorization, escalation on low confidence, revert PRs |
+| Console + metrics | `/console` per-org health console; precision/FP/patch-correctness/regression/TTR on `/metrics` |
+| Quality gates | ruff + mypy --strict + **295 tests** green at HEAD |
+| Packaging | `uv build` → wheel + sdist; wheel installs on Python 3.12; `selfheal 0.3.0` + `doctor --json` pass in clean venv |
+| E2E demo | `scripts/demo/run.sh` produces detection → verified patch → draft-PR artifact + `evidence.json` |
+| Repo hygiene | CI matrix, dependabot, CODEOWNERS, PR/issue templates, SECURITY.md, LICENSE (MIT) |
+
+## Credential-gated (code complete, needs external accounts)
+
+| Step | Where | Blocks |
+| --- | --- | --- |
+| PyPI trusted publisher | pypi.org → publishing → pending publisher for `selfheal-api` (workflow `release.yml`, environment `pypi`) | `git tag v0.3.0 && git push --tags` |
+| GitHub Pages | Repo Settings → Pages → Source: "GitHub Actions" | `site/` landing page deploy |
+| GitHub App | Register app (contents:write, pull_requests:write, metadata), set `SELFHEAL_GITHUB_APP_*` secrets | Hosted install flow + auto-heal PRs |
+| Stripe | Account + Pro/Team prices; set `STRIPE_*` env | Billing routes |
+| GCP Cloud Run | Project + secrets + `deploy/cloudrun.yaml` per `docs/deploy-cloud-run.md` | Hosted deployment |
+| Custom domain (optional) | DNS + domain mapping | `SELFHEAL_PUBLIC_BASE_URL` |
+
+## Known limitations (honest)
+
+- **Single-instance only** (D4): SQLite on gcsfuse; `maxScale=1`. Postgres migration is the documented post-launch path.
+- **Auto-heal PRs are drafts** — by design; human merge required.
+- **Sandbox** is rlimit-subprocess isolation (evaluated vs Boxlet/Keelway in `docs/security/sandbox-eval.md`); not a VM-grade boundary.
+- **GraphQL/AsyncAPI drift** not covered (EXP-14 deferred).
+- **LLM fallback** requires `ANTHROPIC_API_KEY`; deterministic provider covers offline use.
+
+## Launch sequence
+
+1. Enable GitHub Pages (Settings → Pages → GitHub Actions) — landing page goes live on next `site/` push.
+2. Register PyPI pending publisher, then `git tag v0.3.0 && git push origin v0.3.0`.
+3. Register the GitHub App; populate Secret Manager per `docs/deploy-cloud-run.md`.
+4. Deploy to Cloud Run; run `selfheal doctor --deploy-url <url>`.
+5. Configure Stripe products/prices; run one paid test checkout.
+6. Dogfood: install the App on a real repo, trigger a drift event, verify draft PR + console evidence.
