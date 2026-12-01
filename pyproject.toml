@@ -32,7 +32,7 @@ classifiers = [
 
 dependencies = [
     "pydantic>=2.9",
-    "libcst>=1.4",
+    "libcst>=1.9.0",
 ]
 
 [project.optional-dependencies]
