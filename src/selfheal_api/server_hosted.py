@@ -907,6 +907,70 @@ def start_digest_scheduler(server: Any, *, interval_seconds: float) -> threading
     return thread
 
 
+def _handle_org_settings_patch(
+    handler: SelfHealRequestHandler, org_id: str
+) -> None:
+    """PATCH /orgs/<id>/settings — per-org alerting/auto-heal settings."""
+    caller_org = _require_api_key(handler)
+    if caller_org is None:
+        return
+    if caller_org != org_id:
+        _json(handler, HTTPStatus.FORBIDDEN, {"error": "org_id mismatch"})
+        return
+    if not _RATE_LIMITER.allow(f"org-settings:{caller_org}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    allowed = {"auto_heal_enabled", "alert_email", "pagerduty_routing_key"}
+    unknown = set(body) - allowed
+    if unknown:
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": f"unknown settings fields: {sorted(unknown)}"},
+        )
+        return
+    auto_heal = body.get("auto_heal_enabled")
+    if auto_heal is not None and not isinstance(auto_heal, bool):
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "auto_heal_enabled must be a boolean"},
+        )
+        return
+    for field in ("alert_email", "pagerduty_routing_key"):
+        value = body.get(field)
+        if value is not None and not isinstance(value, str):
+            _json(
+                handler,
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"{field} must be a string"},
+            )
+            return
+    registry = handler.server.installation_registry
+    record = registry.update_org_settings(
+        org_id,
+        auto_heal_enabled=auto_heal,
+        alert_email=body.get("alert_email"),
+        pagerduty_routing_key=body.get("pagerduty_routing_key"),
+    )
+    if record is None:
+        _json(handler, HTTPStatus.NOT_FOUND, {"error": "unknown org"})
+        return
+    _json(
+        handler,
+        HTTPStatus.OK,
+        {
+            "org_id": org_id,
+            "auto_heal_enabled": record.auto_heal_enabled,
+            "alert_email": record.alert_email,
+            "pagerduty_routing_key_set": record.pagerduty_routing_key is not None,
+        },
+    )
+
+
 def _handle_install_done(handler: SelfHealRequestHandler) -> None:
     html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -981,6 +1045,14 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
     if method == "POST" and path == "/jobs/digest":
         _handle_jobs_digest(handler)
         return True
+    if method == "PATCH" and path.startswith("/orgs/"):
+        rest = path[len("/orgs/") :]
+        suffix = "/settings"
+        if rest.endswith(suffix):
+            org = urllib.parse.unquote(rest[: -len(suffix)]).strip("/")
+            if org and _ORG_ID_RE.match(org):
+                _handle_org_settings_patch(handler, org)
+                return True
     if method == "DELETE" and path.startswith("/connect/keys/"):
         key_id = urllib.parse.unquote(path[len("/connect/keys/") :]).strip("/")
         if key_id:

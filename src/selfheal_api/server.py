@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from selfheal_api import server_hosted
+from selfheal_api.autoheal import AutoHealWorker, HostedAutoHealRunner
 from selfheal_api.billing import (
     BillingStore,
     StripeAPI,
@@ -295,6 +296,7 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         public_base_url: str = "http://127.0.0.1:8080",
         jobs_token: str = "",
         email_notifier: Any | None = None,
+        auto_heal_worker: AutoHealWorker | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -312,6 +314,7 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         self.public_base_url = public_base_url.rstrip("/")
         self.jobs_token = jobs_token
         self.email_notifier = email_notifier
+        self.auto_heal_worker = auto_heal_worker
         super().__init__(server_address, RequestHandlerClass)
 
 
@@ -870,6 +873,39 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(content_length)
 
+    @staticmethod
+    def _auto_heal_payload(req: DriftWebhookRequest) -> dict[str, Any] | None:
+        """Return the drift payload as a dict, or None when not object-shaped."""
+        payload = req.payload
+        if isinstance(payload, dict):
+            return payload
+        if isinstance(payload, str):
+            try:
+                parsed = json.loads(payload)
+            except json.JSONDecodeError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        return None
+
+    def _try_enqueue_auto_heal(
+        self, org_id: str, model_name: str, payload: dict[str, Any]
+    ) -> bool:
+        """Best-effort auto-heal enqueue; never breaks the webhook path."""
+        worker: AutoHealWorker | None = getattr(
+            self.server, "auto_heal_worker", None
+        )
+        if worker is None:
+            return False
+        try:
+            return worker.maybe_enqueue(org_id, model_name, payload)
+        except Exception:
+            _logger.exception(
+                "autoheal enqueue failed request_id pending org=%s model=%s",
+                org_id,
+                model_name,
+            )
+            return False
+
     def _handle_drift_webhook(self) -> None:
         org_id_raw = self.headers.get("X-SelfHeal-Org", "").strip()
         if not org_id_raw or not _ORG_ID_RE.match(org_id_raw):
@@ -957,8 +993,22 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        auto_heal_payload = self._auto_heal_payload(req)
         expected_model = self.server.model_registry.get(req.model)
         if expected_model is None:
+            if auto_heal_payload is not None and self._try_enqueue_auto_heal(
+                org_id_raw, req.model, auto_heal_payload
+            ):
+                self._send_json(
+                    HTTPStatus.ACCEPTED,
+                    {
+                        "org_id": org_id_raw,
+                        "model": req.model,
+                        "status": "queued",
+                        "auto_heal": True,
+                    },
+                )
+                return
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"error": f"unknown model: {req.model}"},
@@ -1019,6 +1069,10 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                         issue_count=len(report.issues),
                         issue_kinds=issue_kinds,
                     )
+                )
+            if report.has_drift and auto_heal_payload is not None:
+                self._try_enqueue_auto_heal(
+                    org_id_raw, req.model, auto_heal_payload
                 )
         except Exception:
             _logger.exception(
@@ -1198,6 +1252,19 @@ def create_server(
     else:
         final_notifier = None
 
+    auto_heal_worker: AutoHealWorker | None = None
+    if github_app_auth is not None:
+        auto_heal_runner = HostedAutoHealRunner(
+            billing_store=billing_store,
+            installation_registry=installation_registry,
+            hosted_store=hosted_store,
+            drift_ledger=ledger,
+            github_auth=github_app_auth,
+            notifier=final_notifier,
+        )
+        auto_heal_worker = AutoHealWorker(auto_heal_runner)
+        auto_heal_worker.start()
+
     server = SelfHealHTTPServer(
         (host, port),
         SelfHealRequestHandler,
@@ -1217,6 +1284,7 @@ def create_server(
         public_base_url=public_base_url,
         jobs_token=jobs_token,
         email_notifier=email_notifier,
+        auto_heal_worker=auto_heal_worker,
     )
     if os.environ.get("SELFHEAL_DIGEST_SCHEDULER", "").strip().lower() == "inprocess":
         interval = float(
@@ -1357,6 +1425,9 @@ def main_server(argv: list[str] | None = None) -> int:
             server.billing_store.close()
         if hasattr(server, "installation_registry"):
             server.installation_registry.close()
+        auto_heal = getattr(server, "auto_heal_worker", None)
+        if auto_heal is not None:
+            auto_heal.stop()
         server.server_close()
     return 0
 
