@@ -24,7 +24,7 @@ and lists the external-account steps that remain before public launch.
 
 | Step | Where | Blocks |
 | --- | --- | --- |
-| PyPI trusted publisher | pypi.org → publishing → pending publisher for `datapi-selfheal` (workflow `release.yml`, environment `pypi`) | `git tag v0.3.0 && git push --tags` |
+| ~~PyPI trusted publisher~~ | **DONE 2026-12-01** — `datapi-selfheal 0.3.0` published via OIDC trusted publishing (pending publisher: Jay15 / creova-gif / selfheal-api / release.yml / pypi). Verified `pip install datapi-selfheal` → `selfheal 0.3.0` in clean venv. | — |
 | GitHub Pages | Repo Settings → Pages → Source: "GitHub Actions" | `site/` landing page deploy |
 | GitHub App | Register app (contents:write, pull_requests:write, metadata), set `SELFHEAL_GITHUB_APP_*` secrets | Hosted install flow + auto-heal PRs |
 | Stripe | Account + Pro/Team prices; set `STRIPE_*` env | Billing routes |
@@ -41,8 +41,8 @@ and lists the external-account steps that remain before public launch.
 
 ## Launch sequence
 
-1. Enable GitHub Pages (Settings → Pages → GitHub Actions) — landing page goes live on next `site/` push.
-2. Register PyPI pending publisher, then `git tag v0.3.0 && git push origin v0.3.0`.
+1. ~~Enable GitHub Pages~~ **DONE** — live at https://creova-gif.github.io/selfheal-api/
+2. ~~PyPI pending publisher + tag~~ **DONE** — `datapi-selfheal 0.3.0` on PyPI
 3. Register the GitHub App; populate Secret Manager per `docs/deploy-cloud-run.md`.
 4. Deploy to Cloud Run; run `selfheal doctor --deploy-url <url>`.
 5. Configure Stripe products/prices; run one paid test checkout.
