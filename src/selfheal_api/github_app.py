@@ -46,6 +46,10 @@ class InstallationRecord(BaseModel):
     account_login: str
     repositories: tuple[str, ...] = ()
     suspended: bool = False
+    auto_heal_enabled: bool = False
+    installed_by: str | None = None
+    alert_email: str | None = None
+    pagerduty_routing_key: str | None = None
 
 
 class InstallationRegistry:
@@ -73,11 +77,43 @@ class InstallationRegistry:
                     account_login TEXT NOT NULL,
                     repositories_json TEXT NOT NULL,
                     suspended INTEGER NOT NULL,
-                    installed_at REAL NOT NULL
+                    installed_at REAL NOT NULL,
+                    auto_heal_enabled INTEGER NOT NULL DEFAULT 0,
+                    installed_by TEXT,
+                    alert_email TEXT,
+                    pagerduty_routing_key TEXT
                 )
                 """
             )
+            self._migrate_installations_schema()
             self._conn.commit()
+
+    def _migrate_installations_schema(self) -> None:
+        """Idempotent column adds for pre-migration installations tables."""
+        existing = {
+            str(row[1])
+            for row in self._conn.execute("PRAGMA table_info(installations)")
+        }
+        for column, ddl in (
+            (
+                "auto_heal_enabled",
+                "ALTER TABLE installations ADD COLUMN auto_heal_enabled"
+                " INTEGER NOT NULL DEFAULT 0",
+            ),
+            ("installed_by", "ALTER TABLE installations ADD COLUMN installed_by TEXT"),
+            ("alert_email", "ALTER TABLE installations ADD COLUMN alert_email TEXT"),
+            (
+                "pagerduty_routing_key",
+                "ALTER TABLE installations ADD COLUMN pagerduty_routing_key TEXT",
+            ),
+        ):
+            if column not in existing:
+                self._conn.execute(ddl)
+
+    _SELECT_COLS = (
+        "installation_id, org_id, account_login, repositories_json, suspended,"
+        " auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key"
+    )
 
     @staticmethod
     def _row_to_record(row: tuple[Any, ...]) -> InstallationRecord:
@@ -89,6 +125,12 @@ class InstallationRegistry:
             account_login=str(row[2]),
             repositories=repos,
             suspended=bool(int(row[4])),
+            auto_heal_enabled=bool(int(row[5])) if len(row) > 5 else False,
+            installed_by=str(row[6]) if len(row) > 6 and row[6] is not None else None,
+            alert_email=str(row[7]) if len(row) > 7 and row[7] is not None else None,
+            pagerduty_routing_key=(
+                str(row[8]) if len(row) > 8 and row[8] is not None else None
+            ),
         )
 
     def upsert(self, record: InstallationRecord) -> InstallationRecord:
@@ -142,7 +184,8 @@ class InstallationRegistry:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -164,7 +207,8 @@ class InstallationRegistry:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -190,7 +234,8 @@ class InstallationRegistry:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -215,7 +260,8 @@ class InstallationRegistry:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,
@@ -232,12 +278,49 @@ class InstallationRegistry:
             self._conn.commit()
         return updated
 
+    def update_org_settings(
+        self,
+        org_id: str,
+        *,
+        alert_email: str | None = None,
+        pagerduty_routing_key: str | None = None,
+        auto_heal_enabled: bool | None = None,
+        installed_by: str | None = None,
+    ) -> InstallationRecord | None:
+        """Update per-org alerting/automation settings; None leaves unchanged."""
+        sets: list[str] = []
+        params: list[Any] = []
+        if alert_email is not None:
+            sets.append("alert_email = ?")
+            params.append(alert_email)
+        if pagerduty_routing_key is not None:
+            sets.append("pagerduty_routing_key = ?")
+            params.append(pagerduty_routing_key)
+        if auto_heal_enabled is not None:
+            sets.append("auto_heal_enabled = ?")
+            params.append(1 if auto_heal_enabled else 0)
+        if installed_by is not None:
+            sets.append("installed_by = ?")
+            params.append(installed_by)
+        if not sets:
+            return self.get_by_org(org_id)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE installations SET {', '.join(sets)} WHERE org_id = ?",
+                (*params, org_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+        return self.get_by_org(org_id)
+
     def get_by_org(self, org_id: str) -> InstallationRecord | None:
         """Look up an installation record by org_id."""
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE org_id = ?
                 """,
@@ -250,7 +333,8 @@ class InstallationRegistry:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT installation_id, org_id, account_login, repositories_json, suspended
+                SELECT installation_id, org_id, account_login, repositories_json, suspended,
+                    auto_heal_enabled, installed_by, alert_email, pagerduty_routing_key
                 FROM installations
                 WHERE installation_id = ?
                 """,

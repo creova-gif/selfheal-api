@@ -43,6 +43,8 @@ from selfheal_api.notifier import (
     AlertNotifier,
     CompositeAlertNotifier,
     DriftAlert,
+    EmailAlertNotifier,
+    PagerDutyNotifier,
     SignedWebhookNotifier,
     UrllibSlackNotifier,
 )
@@ -291,6 +293,8 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         stripe_api: Any | None = None,
         stripe_price_ids: dict[str, str] | None = None,
         public_base_url: str = "http://127.0.0.1:8080",
+        jobs_token: str = "",
+        email_notifier: Any | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -306,6 +310,8 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         self.stripe_api = stripe_api
         self.stripe_price_ids = stripe_price_ids or {}
         self.public_base_url = public_base_url.rstrip("/")
+        self.jobs_token = jobs_token
+        self.email_notifier = email_notifier
         super().__init__(server_address, RequestHandlerClass)
 
 
@@ -1134,7 +1140,65 @@ def create_server(
     public_base_url = os.environ.get(
         "SELFHEAL_PUBLIC_BASE_URL", "http://127.0.0.1:8080"
     ).strip()
-    return SelfHealHTTPServer(
+    jobs_token = os.environ.get("SELFHEAL_JOBS_TOKEN", "")
+
+    hosted_notifiers: list[AlertNotifier] = []
+    email_notifier: EmailAlertNotifier | None = None
+    smtp_host = os.environ.get("SELFHEAL_SMTP_HOST", "").strip()
+    if smtp_host:
+        def _email_recipient(org_id: str) -> str | None:
+            rec = installation_registry.get_by_org(org_id)
+            if rec is not None and rec.alert_email:
+                return rec.alert_email
+            return os.environ.get("SELFHEAL_ALERT_EMAIL", "").strip() or None
+
+        email_notifier = EmailAlertNotifier(
+            smtp_host=smtp_host,
+            smtp_port=int(os.environ.get("SELFHEAL_SMTP_PORT", "587")),
+            smtp_user=os.environ.get("SELFHEAL_SMTP_USER", ""),
+            smtp_password=os.environ.get("SELFHEAL_SMTP_PASS", ""),
+            from_addr=(
+                os.environ.get("SELFHEAL_SMTP_FROM", "").strip()
+                or os.environ.get("SELFHEAL_SMTP_USER", "")
+            ),
+            recipient=_email_recipient,
+            use_starttls=os.environ.get("SELFHEAL_SMTP_STARTTLS", "1")
+            not in {"0", "false", "no"},
+        )
+        hosted_notifiers.append(email_notifier)
+    pd_key = os.environ.get("SELFHEAL_PAGERDUTY_ROUTING_KEY", "").strip()
+    if pd_key:
+        def _pd_routing_key(org_id: str) -> str | None:
+            rec = installation_registry.get_by_org(org_id)
+            if rec is not None and rec.pagerduty_routing_key:
+                return rec.pagerduty_routing_key
+            return pd_key
+
+        hosted_notifiers.append(
+            PagerDutyNotifier(
+                routing_key=_pd_routing_key,
+                events_url=os.environ.get(
+                    "SELFHEAL_PAGERDUTY_EVENTS_URL",
+                    "https://events.pagerduty.com/v2/enqueue",
+                ),
+                allow_private_urls=os.environ.get(
+                    "SELFHEAL_PAGERDUTY_INSECURE", ""
+                ).lower()
+                in {"1", "true", "yes"},
+            )
+        )
+    all_notifiers: list[AlertNotifier] = []
+    if resolved_notifier is not None:
+        all_notifiers.append(resolved_notifier)
+    all_notifiers.extend(hosted_notifiers)
+    if len(all_notifiers) > 1:
+        final_notifier: AlertNotifier | None = CompositeAlertNotifier(all_notifiers)
+    elif all_notifiers:
+        final_notifier = all_notifiers[0]
+    else:
+        final_notifier = None
+
+    server = SelfHealHTTPServer(
         (host, port),
         SelfHealRequestHandler,
         config=resolved_config,
@@ -1143,7 +1207,7 @@ def create_server(
         drift_ledger=ledger,
         billing_store=billing_store,
         installation_registry=installation_registry,
-        notifier=resolved_notifier,
+        notifier=final_notifier,
         hosted_store=hosted_store,
         github_app_slug=github_app_slug,
         state_secret=state_secret,
@@ -1151,7 +1215,15 @@ def create_server(
         stripe_api=stripe_api,
         stripe_price_ids=stripe_price_ids,
         public_base_url=public_base_url,
+        jobs_token=jobs_token,
+        email_notifier=email_notifier,
     )
+    if os.environ.get("SELFHEAL_DIGEST_SCHEDULER", "").strip().lower() == "inprocess":
+        interval = float(
+            os.environ.get("SELFHEAL_DIGEST_INTERVAL_SECONDS", "604800")
+        )
+        server_hosted.start_digest_scheduler(server, interval_seconds=interval)
+    return server
 
 
 def _load_config_from_env_and_file(config_path: str | None) -> ServerConfig:

@@ -143,6 +143,7 @@ class DriftLedger:
         model_name: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        since: float | None = None,
     ) -> list[DriftEventRecord]:
         """List recent drift events, optionally filtered by org_id and model_name."""
         if limit < 1:
@@ -159,6 +160,9 @@ class DriftLedger:
         if model_name is not None:
             clauses.append("model_name = ?")
             params.append(model_name)
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)

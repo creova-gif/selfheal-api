@@ -5,11 +5,13 @@ import hmac
 import ipaddress
 import json
 import logging
+import smtplib
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
+from email.message import EmailMessage
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
@@ -222,6 +224,182 @@ class SignedWebhookNotifier:
             timeout_s=self._timeout_s,
             alert=alert,
             channel_label="Signed webhook",
+        )
+
+
+_PD_SEVERITY_MAP: dict[str, str] = {
+    "type_mismatch": "critical",
+    "invalid_json": "critical",
+    "missing_field": "error",
+    "nullability_drift": "error",
+    "enum_drift": "error",
+    "extra_field": "warning",
+}
+_PD_SEVERITY_RANK = {"critical": 3, "error": 2, "warning": 1, "info": 0}
+
+
+def _alert_severity(alert: DriftAlert) -> str:
+    """Highest PagerDuty severity implied by the alert's issue kinds."""
+    best = "info"
+    for kind in alert.issue_kinds:
+        sev = _PD_SEVERITY_MAP.get(kind, "error")
+        if _PD_SEVERITY_RANK.get(sev, 0) > _PD_SEVERITY_RANK.get(best, 0):
+            best = sev
+    return best
+
+
+RecipientResolver = Any  # Callable[[str], str | None]
+
+
+class EmailAlertNotifier:
+    """SMTP email notifier for zero-PII drift alerts and weekly digests.
+
+    ``recipient`` may be a static address or a callable ``org_id -> address``
+    resolving per-org ``alert_email`` settings with env defaults upstream.
+    """
+
+    def __init__(
+        self,
+        *,
+        smtp_host: str,
+        smtp_port: int = 587,
+        smtp_user: str = "",
+        smtp_password: str = "",
+        from_addr: str,
+        recipient: str | RecipientResolver,
+        use_starttls: bool = True,
+        timeout_s: float = 10.0,
+    ) -> None:
+        if not smtp_host or not from_addr:
+            raise ValueError("smtp_host and from_addr are required")
+        self._smtp_host = smtp_host
+        self._smtp_port = smtp_port
+        self._smtp_user = smtp_user
+        self._smtp_password = smtp_password
+        self._from_addr = from_addr
+        self._recipient = recipient
+        self._use_starttls = use_starttls
+        self._timeout_s = timeout_s
+
+    def _resolve(self, org_id: str) -> str | None:
+        if callable(self._recipient):
+            result = self._recipient(org_id)
+            return result if isinstance(result, str) and result else None
+        return self._recipient or None
+
+    def _smtp_send(
+        self, to_addr: str, subject: str, body_text: str, *, log_org: str
+    ) -> bool:
+        msg = EmailMessage()
+        msg["From"] = self._from_addr
+        msg["To"] = to_addr
+        msg["Subject"] = subject
+        msg.set_content(body_text)
+        try:
+            with smtplib.SMTP(self._smtp_host, self._smtp_port, timeout=self._timeout_s) as smtp:
+                if self._use_starttls:
+                    smtp.starttls()
+                if self._smtp_user:
+                    smtp.login(self._smtp_user, self._smtp_password)
+                smtp.send_message(msg)
+            return True
+        except (OSError, smtplib.SMTPException) as exc:
+            logger.warning(
+                "Email delivery failed for org=%s: %s", log_org, type(exc).__name__
+            )
+            return False
+
+    def notify(self, alert: DriftAlert) -> bool:
+        to_addr = self._resolve(alert.org_id)
+        if to_addr is None:
+            logger.info("No email recipient for org=%s; skipping", alert.org_id)
+            return False
+        kinds = ", ".join(alert.issue_kinds) if alert.issue_kinds else "none"
+        pr_line = f"\nRemediation PR: {alert.pr_url}\n" if alert.pr_url else ""
+        body = (
+            f"Schema drift detected.\n\n"
+            f"Org: {alert.org_id}\n"
+            f"Model: {alert.model_name}\n"
+            f"Fingerprint: {alert.fingerprint}\n"
+            f"Issues: {alert.issue_count} ({kinds})\n"
+            f"{pr_line}"
+        )
+        return self._smtp_send(
+            to_addr,
+            f"[SelfHeal] Drift: {alert.model_name} ({alert.org_id})",
+            body,
+            log_org=alert.org_id,
+        )
+
+    def send_digest(self, org_id: str, subject: str, body_text: str) -> bool:
+        """Send a weekly digest email; returns False when no recipient resolves."""
+        to_addr = self._resolve(org_id)
+        if to_addr is None:
+            return False
+        return self._smtp_send(to_addr, subject, body_text, log_org=org_id)
+
+
+class PagerDutyNotifier:
+    """PagerDuty Events API v2 trigger notifier for drift alerts."""
+
+    def __init__(
+        self,
+        *,
+        routing_key: str | RecipientResolver,
+        events_url: str = "https://events.pagerduty.com/v2/enqueue",
+        timeout_s: float = 5.0,
+        allow_private_urls: bool = False,
+    ) -> None:
+        _validate_webhook_config(
+            events_url, timeout_s, allow_private_urls=allow_private_urls
+        )
+        self._routing_key = routing_key
+        self._events_url = events_url
+        self._timeout_s = timeout_s
+
+    def _resolve_key(self, org_id: str) -> str | None:
+        if callable(self._routing_key):
+            result = self._routing_key(org_id)
+            return result if isinstance(result, str) and result else None
+        return self._routing_key or None
+
+    def notify(self, alert: DriftAlert) -> bool:
+        routing_key = self._resolve_key(alert.org_id)
+        if routing_key is None:
+            logger.info("No PagerDuty routing key for org=%s; skipping", alert.org_id)
+            return False
+        kinds = ", ".join(alert.issue_kinds) if alert.issue_kinds else "none"
+        payload = {
+            "routing_key": routing_key,
+            "event_action": "trigger",
+            "dedup_key": alert.fingerprint,
+            "client": "selfheal",
+            "payload": {
+                "summary": (
+                    f"Schema drift: {alert.model_name} "
+                    f"({alert.issue_count} issues)"
+                ),
+                "severity": _alert_severity(alert),
+                "source": f"selfheal:{alert.org_id}",
+                "component": alert.model_name,
+                "group": alert.org_id,
+                "custom_details": {
+                    "org_id": alert.org_id,
+                    "fingerprint": alert.fingerprint,
+                    "issue_count": alert.issue_count,
+                    "issue_kinds": kinds,
+                    "pr_url": alert.pr_url or "",
+                },
+            },
+        }
+        body = json.dumps(payload).encode("utf-8")
+        return _post_json(
+            webhook_url=self._events_url,
+            body=body,
+            headers={"Content-Type": "application/json"},
+            timeout_s=self._timeout_s,
+            alert=alert,
+            channel_label="PagerDuty",
         )
 
 

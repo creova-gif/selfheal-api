@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
     from selfheal_api.server import SelfHealRequestHandler
 
 from selfheal_api.billing import StripeAPIError
+
+logger = logging.getLogger(__name__)
 
 _ORG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _STATE_NONCE_TTL_SECONDS = 600.0
@@ -72,6 +75,11 @@ class HostedStateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_api_keys_org
                 ON api_keys(org_id);
+            CREATE TABLE IF NOT EXISTS idempotency_keys (
+                key TEXT PRIMARY KEY,
+                response_json TEXT,
+                created_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS repo_bindings (
                 org_id TEXT NOT NULL,
                 repo TEXT NOT NULL,
@@ -293,6 +301,43 @@ class HostedStateStore:
             }
             for r in rows
         ]
+
+    def begin_idempotency(self, key: str, ttl: float = 3600.0) -> bool:
+        """Claim an idempotency key; False if already claimed within TTL."""
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM idempotency_keys WHERE created_at < ?", (now - ttl,)
+            )
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO idempotency_keys (key, response_json, created_at)"
+                " VALUES (?, NULL, ?)",
+                (key, now),
+            )
+            self._conn.commit()
+        return cur.rowcount == 1
+
+    def finish_idempotency(self, key: str, response: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE idempotency_keys SET response_json = ? WHERE key = ?",
+                (json.dumps(response), key),
+            )
+            self._conn.commit()
+
+    def get_idempotency(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT response_json FROM idempotency_keys WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        try:
+            data: Any = json.loads(str(row[0]))
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
 
     def ping(self) -> bool:
         try:
@@ -743,6 +788,125 @@ def _handle_billing_portal(handler: SelfHealRequestHandler) -> None:
     _json(handler, HTTPStatus.OK, {"portal_url": url})
 
 
+def _handle_jobs_digest(handler: SelfHealRequestHandler) -> None:
+    jobs_token = getattr(handler.server, "jobs_token", "") or ""
+    if not jobs_token:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    if not _RATE_LIMITER.allow(f"jobs-digest:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if not hmac.compare_digest(_bearer_token(handler), jobs_token):
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+        return
+    idem_key = handler.headers.get("Idempotency-Key", "").strip()
+    store: HostedStateStore = handler.server.hosted_store
+    if idem_key:
+        prior = store.get_idempotency(idem_key)
+        if prior is not None:
+            _json(handler, HTTPStatus.OK, {**prior, "deduplicated": True})
+            return
+        if not store.begin_idempotency(idem_key):
+            _json(handler, HTTPStatus.CONFLICT, {"error": "request in progress"})
+            return
+    raw_len = handler.headers.get("Content-Length", "")
+    body: dict[str, Any] = {}
+    try:
+        has_body = bool(raw_len) and int(raw_len) > 0
+    except ValueError:
+        has_body = False
+    if has_body:
+        parsed_body = _read_json_body(handler)
+        if parsed_body is None:
+            return
+        body = parsed_body
+    org_id = str(body.get("org_id") or "").strip() or None
+    try:
+        days = float(body.get("days", 7))
+    except (TypeError, ValueError):
+        days = 7.0
+    days = min(max(days, 0.04), 90.0)
+    result = run_org_digests(handler.server, days=days, org_id=org_id)
+    result["days"] = days
+    if idem_key:
+        store.finish_idempotency(idem_key, result)
+    _json(handler, HTTPStatus.OK, result)
+
+
+def run_org_digests(
+    server: Any, *, days: float = 7.0, org_id: str | None = None
+) -> dict[str, Any]:
+    """Build (and email, when configured) a per-org weekly drift digest."""
+    registry = server.installation_registry
+    ledger = server.drift_ledger
+    orgs = [org_id] if org_id else registry.list_org_ids()
+    since = time.time() - days * 86400.0
+    email_notifier = getattr(server, "email_notifier", None)
+    results: dict[str, Any] = {"orgs": {}, "emailed": []}
+    for org in orgs:
+        events = ledger.list_events(org_id=org, since=since, limit=1000)
+        by_model: dict[str, int] = {}
+        by_kind: dict[str, int] = {}
+        prs = 0
+        for event in events:
+            if event.has_drift:
+                by_model[event.model_name] = by_model.get(event.model_name, 0) + 1
+                for kind in event.issue_kinds:
+                    by_kind[kind] = by_kind.get(kind, 0) + 1
+            if event.pr_url:
+                prs += 1
+        top_models = dict(
+            sorted(by_model.items(), key=lambda kv: -kv[1])[:10]
+        )
+        issue_kinds = dict(sorted(by_kind.items()))
+        digest: dict[str, Any] = {
+            "events": len(events),
+            "drift_events": sum(by_model.values()),
+            "prs_opened": prs,
+            "top_models": top_models,
+            "issue_kinds": issue_kinds,
+        }
+        results["orgs"][org] = digest
+        if email_notifier is not None and int(digest["drift_events"]) > 0:
+            lines = [
+                f"SelfHeal weekly digest — last {days:g} days",
+                f"Org: {org}",
+                f"Drift events: {digest['drift_events']} "
+                f"(PRs opened: {prs})",
+                "",
+                "Top models:",
+            ]
+            for model, count in top_models.items():
+                lines.append(f"  - {model}: {count}")
+            if issue_kinds:
+                lines.append("")
+                lines.append("Issue kinds:")
+                for kind, count in issue_kinds.items():
+                    lines.append(f"  - {kind}: {count}")
+            body_text = "\n".join(lines) + "\n"
+            if email_notifier.send_digest(
+                org, f"[SelfHeal] Weekly digest ({org})", body_text
+            ):
+                results["emailed"].append(org)
+    return results
+
+
+def start_digest_scheduler(server: Any, *, interval_seconds: float) -> threading.Thread:
+    """In-process weekly digest fallback (SELFHEAL_DIGEST_SCHEDULER=inprocess)."""
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval_seconds)
+            try:
+                run_org_digests(server)
+            except Exception:
+                logger.exception("digest run failed")
+
+    thread = threading.Thread(target=_loop, name="selfheal-digest", daemon=True)
+    thread.start()
+    return thread
+
+
 def _handle_install_done(handler: SelfHealRequestHandler) -> None:
     html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -813,6 +977,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "POST" and path == "/billing/portal-session":
         _handle_billing_portal(handler)
+        return True
+    if method == "POST" and path == "/jobs/digest":
+        _handle_jobs_digest(handler)
         return True
     if method == "DELETE" and path.startswith("/connect/keys/"):
         key_id = urllib.parse.unquote(path[len("/connect/keys/") :]).strip("/")
