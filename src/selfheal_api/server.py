@@ -40,6 +40,7 @@ from selfheal_api.github_app import (
     verify_webhook_signature as verify_webhook_signature,
 )
 from selfheal_api.ledger import DriftLedger
+from selfheal_api.metrics import compute_remediation_metrics
 from selfheal_api.notifier import (
     AlertNotifier,
     CompositeAlertNotifier,
@@ -469,8 +470,38 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             "# HELP selfheal_prs_opened_total Total remediation PRs opened",
             "# TYPE selfheal_prs_opened_total counter",
             f"selfheal_prs_opened_total {totals['prs_opened']}",
-            "",
         ]
+        try:
+            runs = self.server.hosted_store.list_all_repair_runs(limit=1000)
+            events = self.server.drift_ledger.list_events(limit=1000)
+            rm = compute_remediation_metrics(runs, events)
+        except Exception:  # noqa: BLE001 - metrics must never 500
+            _logger.exception("remediation metrics rollup failed")
+            rm = None
+        if rm is not None:
+            lines.extend(
+                [
+                    "# HELP selfheal_repair_runs_total Auto-heal runs by status",
+                    "# TYPE selfheal_repair_runs_total counter",
+                    f"selfheal_repair_runs_total{{status=\"pr_opened\"}} {rm.pr_opened}",
+                    f"selfheal_repair_runs_total{{status=\"escalated\"}} {rm.escalated}",
+                    f"selfheal_repair_runs_total{{status=\"failed\"}} {rm.failed}",
+                    f"selfheal_repair_runs_total{{status=\"reverted\"}} {rm.reverted}",
+                    "# HELP selfheal_patch_correctness_ratio Verified patches / decided runs",
+                    "# TYPE selfheal_patch_correctness_ratio gauge",
+                    "selfheal_patch_correctness_ratio "
+                    f"{rm.patch_correctness if rm.patch_correctness is not None else 'NaN'}",
+                    "# HELP selfheal_regression_rate_ratio Reverted PRs / opened PRs",
+                    "# TYPE selfheal_regression_rate_ratio gauge",
+                    "selfheal_regression_rate_ratio "
+                    f"{rm.regression_rate if rm.regression_rate is not None else 'NaN'}",
+                    "# HELP selfheal_ttr_seconds_mean Mean drift-event to PR-open seconds",
+                    "# TYPE selfheal_ttr_seconds_mean gauge",
+                    "selfheal_ttr_seconds_mean "
+                    f"{rm.ttr_seconds_mean if rm.ttr_seconds_mean is not None else 'NaN'}",
+                ]
+            )
+        lines.append("")
         return "\n".join(lines)
 
     def _query_org_id(self, query: dict[str, list[str]]) -> str:
@@ -571,19 +602,25 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                     content_type="text/plain; version=0.0.4; charset=utf-8",
                 )
                 return
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "version": SERVER_VERSION,
-                    "tenants_active": len(self.server.registry.list_org_ids()),
-                    "installations_active": len(
-                        self.server.installation_registry.list_org_ids()
-                    ),
-                    "subscriptions_active": len(
-                        self.server.billing_store.list_org_ids()
-                    ),
-                },
-            )
+            payload: dict[str, Any] = {
+                "version": SERVER_VERSION,
+                "tenants_active": len(self.server.registry.list_org_ids()),
+                "installations_active": len(
+                    self.server.installation_registry.list_org_ids()
+                ),
+                "subscriptions_active": len(
+                    self.server.billing_store.list_org_ids()
+                ),
+            }
+            try:
+                runs = self.server.hosted_store.list_all_repair_runs(limit=1000)
+                events = self.server.drift_ledger.list_events(limit=1000)
+                payload["remediation"] = compute_remediation_metrics(
+                    runs, events
+                ).as_dict()
+            except Exception:  # noqa: BLE001 - metrics must never 500
+                _logger.exception("remediation metrics rollup failed")
+            self._send_json(HTTPStatus.OK, payload)
             return
         if path == "/api/v1/events":
             org_id = self._query_org_id(query)

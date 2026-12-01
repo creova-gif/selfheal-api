@@ -1,0 +1,12 @@
+{"model": "OrderEvent", "expect_drift": false, "payload": {"id": "ord_1", "amount": 4900, "currency": "usd", "customer_email": "a@example.com", "paid": true, "status": "paid"}}
+{"model": "OrderEvent", "expect_drift": false, "payload": {"id": "ord_2", "amount": 1200, "currency": "eur", "customer_email": "b@example.com", "paid": false, "status": "pending"}}
+{"model": "OrderEvent", "expect_drift": true, "payload": {"id": "ord_3", "amount": "4900", "currency": "usd", "customer_email": "c@example.com", "paid": true, "status": "paid"}}
+{"model": "OrderEvent", "expect_drift": true, "payload": {"id": "ord_4", "amount": 800, "currency": "usd", "customer_email": "d@example.com", "paid": true, "status": "chargeback"}}
+{"model": "OrderEvent", "expect_drift": true, "payload": {"id": "ord_5", "amount": 800, "currency": "usd", "customer_email": "e@example.com", "paid": true}}
+{"model": "OrderEvent", "expect_drift": true, "payload": {"order_id": "ord_6", "amount": 800, "currency": "usd", "customer_email": "f@example.com", "paid": true, "status": "paid"}}
+{"model": "OrderEvent", "expect_drift": true, "payload": "{not json"}
+{"model": "ShipmentUpdate", "expect_drift": false, "payload": {"tracking_id": "trk_1", "carrier": "ups", "status": "in_transit", "eta": "2026-12-01", "weight_kg": 2.5}}
+{"model": "ShipmentUpdate", "expect_drift": false, "payload": {"tracking_id": "trk_2", "carrier": "fedex", "status": "delivered", "eta": null, "weight_kg": 0.0}}
+{"model": "ShipmentUpdate", "expect_drift": true, "payload": {"tracking_id": "trk_3", "carrier": "ups", "status": "lost", "eta": "2026-12-01", "weight_kg": 2.5}}
+{"model": "ShipmentUpdate", "expect_drift": true, "payload": {"tracking_id": "trk_4", "carrier": "ups", "status": "in_transit", "eta": "2026-12-01", "weight_kg": "heavy"}}
+{"model": "ShipmentUpdate", "expect_drift": true, "payload": {"tracking_id": "trk_5", "status": "in_transit", "eta": "2026-12-01", "weight_kg": 2.5, "signature_required": true}}

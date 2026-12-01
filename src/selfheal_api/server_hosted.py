@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from selfheal_api.server import SelfHealRequestHandler
 
 from selfheal_api.billing import StripeAPIError
+from selfheal_api.dashboard import ConsoleSnapshot, render_console_html
+from selfheal_api.metrics import compute_remediation_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +352,53 @@ class HostedStateStore:
             )
             self._conn.commit()
             return int(cur.lastrowid or 0)
+
+    def list_repair_runs(self, org_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Recent auto-heal runs for the console, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT run_id, repo, model_name, model_path, fingerprint,"
+                " status, pr_url, created_at"
+                " FROM autoheal_runs WHERE org_id = ?"
+                " ORDER BY run_id DESC LIMIT ?",
+                (org_id, limit),
+            ).fetchall()
+        return [
+            {
+                "run_id": int(r[0]),
+                "repo": str(r[1]),
+                "model_name": str(r[2]),
+                "model_path": str(r[3]),
+                "fingerprint": str(r[4]),
+                "status": str(r[5]),
+                "pr_url": str(r[6]) if r[6] is not None else None,
+                "created_at": float(r[7]),
+            }
+            for r in rows
+        ]
+
+    def list_all_repair_runs(self, limit: int = 1000) -> list[dict[str, Any]]:
+        """Recent auto-heal runs across all orgs (metrics rollup)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT org_id, repo, model_name, model_path, fingerprint,"
+                " status, pr_url, created_at"
+                " FROM autoheal_runs ORDER BY run_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "org_id": str(r[0]),
+                "repo": str(r[1]),
+                "model_name": str(r[2]),
+                "model_path": str(r[3]),
+                "fingerprint": str(r[4]),
+                "status": str(r[5]),
+                "pr_url": str(r[6]) if r[6] is not None else None,
+                "created_at": float(r[7]),
+            }
+            for r in rows
+        ]
 
     def latest_pr_opened_run(
         self, org_id: str, repo: str, model_name: str
@@ -1041,6 +1090,16 @@ def _handle_jobs_revert(handler: SelfHealRequestHandler) -> None:
         _json(handler, HTTPStatus.BAD_GATEWAY, result)
         return
 
+    store.record_repair_run(
+        org_id=org_id,
+        repo=repo,
+        model_name=model_name,
+        model_path=model_path,
+        fingerprint=fingerprint,
+        original_source=run_row["original_source"],
+        status="reverted",
+        pr_url=pr_url,
+    )
     result = {
         "reverted": True,
         "org_id": org_id,
@@ -1247,6 +1306,49 @@ button{padding:.5rem 1rem;cursor:pointer}
     _html(handler, HTTPStatus.OK, html, allow_inline_script=True)
 
 
+def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
+    """GET /console — per-org integration health console (EXP-15).
+
+    Authenticated by ``shk_*`` bearer key; the key's org is authoritative.
+    An optional ``org_id`` query param must match the key's org (else 403).
+    """
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    requested = query.get("org_id")
+    if requested and requested[0].strip() and requested[0].strip() != org_id:
+        _json(handler, HTTPStatus.FORBIDDEN, {"error": "org_mismatch"})
+        return
+
+    store = handler.server.hosted_store
+    bindings = store.list_repo_bindings(org_id)
+    repair_runs = store.list_repair_runs(org_id, limit=50)
+    summary = handler.server.drift_ledger.get_org_summary(org_id)
+    events = handler.server.drift_ledger.list_events(org_id=org_id, limit=15)
+    sub = handler.server.billing_store.get_subscription(org_id)
+    org_runs = [
+        {**r, "org_id": org_id} for r in store.list_repair_runs(org_id, limit=200)
+    ]
+    org_events = handler.server.drift_ledger.list_events(
+        org_id=org_id, limit=500
+    )
+    rm = compute_remediation_metrics(org_runs, org_events)
+
+    snap = ConsoleSnapshot(
+        org_id=org_id,
+        plan=str(sub.plan),
+        bindings=bindings,
+        total_events=summary.total_events,
+        drifted_events=summary.drifted_events,
+        recent_events=[ev.model_dump(mode="json") for ev in events],
+        repair_runs=repair_runs,
+        patch_correctness=rm.patch_correctness,
+        regression_rate=rm.regression_rate,
+        ttr_seconds_mean=rm.ttr_seconds_mean,
+    )
+    _html(handler, HTTPStatus.OK, render_console_html(snap))
+
+
 def dispatch(handler: SelfHealRequestHandler) -> bool:
     """Route hosted control-plane paths. Returns True if handled."""
     parsed = urllib.parse.urlparse(handler.path)
@@ -1262,6 +1364,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "GET" and path == "/install/done":
         _handle_install_done(handler)
+        return True
+    if method == "GET" and path in {"/console", "/console/"}:
+        _handle_console(handler, query)
         return True
     if method == "POST" and path == "/connect/exchange":
         _handle_connect_exchange(handler)
