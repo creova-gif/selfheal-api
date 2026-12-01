@@ -697,7 +697,8 @@ def _html(
     script_src = "script-src 'unsafe-inline'; " if allow_inline_script else ""
     handler.send_header(
         "Content-Security-Policy",
-        f"default-src 'none'; style-src 'unsafe-inline'; {script_src}",
+        "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com;"
+        f" font-src https://fonts.gstatic.com; {script_src}",
     )
     handler.end_headers()
     handler.wfile.write(body)

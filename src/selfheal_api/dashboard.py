@@ -1,4 +1,10 @@
-"""Self-contained XSS-safe HTML5 Drift Console dashboard renderer."""
+"""Self-contained XSS-safe HTML5 Drift Console dashboard renderer.
+
+Visual language follows the Datapi design system (Paper file
+"DataPI — Brand & Product Design"): Instrument Sans + IBM Plex Mono,
+paper/canvas grounds, ink text, #2348D8 accent, severity-colored status
+pills, and mono micro-labels.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +14,315 @@ import urllib.parse
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+_FONT_LINKS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+"""
+
+_DATA_PI_CSS = """
+    :root {
+      --paper: #ffffff;
+      --canvas: #f6f8fc;
+      --ink: #151922;
+      --muted: #515c70;
+      --rule: #dce2ea;
+      --accent: #2348d8;
+      --wash: #eef2ff;
+      --success: #176046;
+      --warning: #8b4a0e;
+      --danger: #a02b37;
+      --night: #0e1117;
+      --fog: #9aa6bb;
+      --font-sans: "Instrument Sans", ui-sans-serif, system-ui, -apple-system,
+        "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+        Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--canvas);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .pr-link { color: var(--accent); text-decoration: none; }
+    .pr-link:hover { text-decoration: underline; }
+    .card-value, .mono { font-variant-numeric: tabular-nums; }
+
+    /* Top bar — paper ground, rule border, brand + mono context + status pills */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 14px 28px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--rule);
+    }
+    .brand-block { display: flex; align-items: baseline; gap: 10px; }
+    .brand {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+    .brand-context {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .topbar-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    /* Status pills — mono micro type, transparent ground, colored hairline */
+    .badge {
+      display: inline-block;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      border: 1px solid var(--rule);
+      color: var(--muted);
+      background: transparent;
+      white-space: nowrap;
+    }
+    .badge-plan {
+      border: 1.5px dashed var(--ink);
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .status-drifted { border-color: var(--warning); color: var(--warning); }
+    .status-ok { border-color: var(--success); color: var(--success); }
+    .status-escalated { border-color: var(--danger); color: var(--danger); }
+    .status-failed { border-color: var(--danger); color: var(--danger); }
+    .badge-pr { border-color: var(--accent); color: var(--accent); }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 24px 28px 48px;
+    }
+    .page-title {
+      margin: 0 0 4px;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    /* Metric strip — DataPI quota-pill pattern */
+    .quota-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .quota-pill {
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .quota-pill strong {
+      color: var(--ink);
+      font-weight: 600;
+      margin-left: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .card-value {
+      margin-top: 6px;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    /* Panels — paper card, rule hairline, mono micro section labels */
+    .panel {
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      overflow: hidden;
+      margin-bottom: 20px;
+    }
+    .panel-header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .panel-title {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 18px;
+      border-bottom: 1px solid var(--rule);
+      vertical-align: top;
+    }
+    th {
+      background: var(--canvas);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: var(--wash); }
+    .empty-state {
+      text-align: center;
+      color: var(--muted);
+      padding: 32px 16px;
+      font-size: 13px;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: auto;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .skip-link:focus {
+      position: static;
+      width: auto;
+      height: auto;
+      display: inline-block;
+      margin: 8px 16px;
+      padding: 8px 14px;
+      background: var(--ink);
+      color: var(--paper);
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .action-link {
+      display: inline-block;
+      padding: 7px 14px;
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      color: var(--ink);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--paper);
+    }
+    .action-link:hover { border-color: var(--accent); color: var(--accent); }
+    .filter-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .filter-link {
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--rule);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      text-decoration: none;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .filter-link[aria-current="page"] {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--wash);
+      font-weight: 600;
+    }
+    .icon {
+      width: 15px;
+      height: 15px;
+      vertical-align: -2px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Dark scheme — DataPI night tokens */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #161c27;
+        --canvas: #0e1117;
+        --ink: #e8edf5;
+        --muted: #9aa6bb;
+        --rule: #2a3446;
+        --accent: #7b93f5;
+        --wash: #1d2740;
+        --success: #54c29b;
+        --warning: #e0a458;
+        --danger: #e5646e;
+      }
+    }
+"""
 
 
 class DashboardSnapshot(BaseModel, frozen=True):
@@ -112,8 +427,8 @@ class ConsoleSnapshot(BaseModel, frozen=True):
 
 _STATUS_BADGE_CLASS = {
     "pr_opened": "badge-pr",
-    "escalated": "status-drifted",
-    "failed_verification": "status-drifted",
+    "escalated": "status-escalated",
+    "failed_verification": "status-failed",
     "reverted": "status-ok",
 }
 
@@ -312,256 +627,26 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Datapi SelfHeal Console — {org_id}</title>
-  <style>
-    :root {{
-      --bg: #09090b;
-      --surface: #111114;
-      --surface-alt: #18181b;
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #fafafa;
-      --muted: #a1a1aa;
-      --accent: #6366f1;
-      --ok-bg: rgba(16, 185, 129, 0.14);
-      --ok-fg: #34d399;
-      --warn-bg: rgba(245, 158, 11, 0.16);
-      --warn-fg: #fbbf24;
-      --pr-bg: rgba(99, 102, 241, 0.16);
-      --pr-fg: #818cf8;
-    }}
-    @media (prefers-color-scheme: light) {{
-      :root {{
-        --bg: #fafafa;
-        --surface: #ffffff;
-        --surface-alt: #f4f4f5;
-        --border: rgba(9, 9, 11, 0.1);
-        --text: #09090b;
-        --muted: #71717a;
-        --accent: #4f46e5;
-        --ok-bg: rgba(16, 185, 129, 0.12);
-        --ok-fg: #059669;
-        --warn-bg: rgba(245, 158, 11, 0.14);
-        --warn-fg: #d97706;
-        --pr-bg: rgba(79, 70, 229, 0.12);
-        --pr-fg: #4f46e5;
-      }}
-    }}
-    .pr-link {{ color: var(--pr-fg); text-decoration: none; }}
-    .pr-link:hover {{ text-decoration: underline; }}
-    .card-value, .mono {{ font-variant-numeric: tabular-nums; }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }}
-    .container {{
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 2rem 1.25rem 3rem;
-    }}
-    .header {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 1rem;
-      padding-bottom: 1.5rem;
-      border-bottom: 1px solid var(--border);
-    }}
-    .title {{
-      margin: 0;
-      font-size: 1.5rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }}
-    .subtitle {{
-      margin: 0.25rem 0 0;
-      color: var(--muted);
-      font-size: 0.9rem;
-    }}
-    .header-meta {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.75rem;
-    }}
-    .badge {{
-      display: inline-block;
-      padding: 0.25rem 0.65rem;
-      border-radius: 9999px;
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.03em;
-      text-transform: uppercase;
-    }}
-    .badge-plan {{
-      background: rgba(56, 189, 248, 0.18);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }}
-    .status-drifted {{
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-    }}
-    .status-ok {{
-      background: var(--ok-bg);
-      color: var(--ok-fg);
-    }}
-    .badge-pr {{
-      background: var(--pr-bg);
-      color: var(--pr-fg);
-    }}
-    .quota-bar {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1rem;
-      margin: 1.25rem 0 1.5rem;
-    }}
-    .quota-pill {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.5rem;
-      padding: 0.6rem 0.9rem;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }}
-    .quota-pill strong {{
-      color: var(--text);
-      margin-left: 0.35rem;
-    }}
-    .grid {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 1rem;
-      margin-bottom: 2rem;
-    }}
-    .card {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.75rem;
-      padding: 1.1rem 1.25rem;
-    }}
-    .card-label {{
-      font-size: 0.8rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-    }}
-    .card-value {{
-      margin-top: 0.4rem;
-      font-size: 1.85rem;
-      font-weight: 700;
-      color: var(--text);
-    }}
-    .panel {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.75rem;
-      overflow: hidden;
-      margin-bottom: 1.5rem;
-    }}
-    .panel-header {{
-      padding: 1rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }}
-    .panel-title {{
-      margin: 0;
-      font-size: 1rem;
-      font-weight: 600;
-    }}
-    .table-wrap {{
-      overflow-x: auto;
-    }}
-    table {{
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.875rem;
-    }}
-    th, td {{
-      text-align: left;
-      padding: 0.75rem 1rem;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }}
-    th {{
-      background: var(--surface-alt);
-      color: var(--muted);
-      font-size: 0.75rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      font-weight: 600;
-    }}
-    tbody tr:last-child td {{
-      border-bottom: none;
-    }}
-    .mono {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.82rem;
-    }}
-    .empty-state {{
-      text-align: center;
-      color: var(--muted);
-      padding: 2rem 1rem;
-    }}
-    .skip-link {{
-      position: absolute;
-      left: -9999px;
-      top: auto;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-    }}
-    .skip-link:focus {{
-      position: static;
-      width: auto;
-      height: auto;
-      display: inline-block;
-      margin: 0.5rem 1rem;
-      padding: 0.4rem 0.75rem;
-      background: var(--accent);
-      color: #ffffff;
-      border-radius: 6px;
-      text-decoration: none;
-    }}
-    :focus-visible {{
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }}
-    .action-link {{
-      display: inline-block;
-      padding: 0.3rem 0.65rem;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      color: var(--text);
-      text-decoration: none;
-      font-size: 0.8rem;
-      background: var(--surface);
-    }}
-    .action-link:hover {{
-      border-color: var(--accent);
-    }}
+{_FONT_LINKS}  <style>
+{_DATA_PI_CSS}
   </style>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="topbar">
+    <div class="brand-block">
+      <span class="brand">Datapi SelfHeal</span>
+      <span class="brand-context">integration console · <span class="mono">{org_id}</span></span>
+    </div>
+    <div class="topbar-meta">
+      <span class="badge badge-plan plan-{plan_slug}">Plan: {plan}</span>
+    </div>
+  </div>
   <main id="main-content" class="container">
-    <header class="header">
-      <div>
-        <h1 class="title">Datapi SelfHeal Integration Console</h1>
-        <p class="subtitle">
-          Monitored dependencies, drift events &amp; verified remediation —
-          Org: <span class="mono">{org_id}</span>
-        </p>
-      </div>
-      <div class="header-meta">
-        <span class="badge badge-plan plan-{plan_slug}">Plan: {plan}</span>
-      </div>
-    </header>
+    <h1 class="page-title">Datapi SelfHeal Integration Console</h1>
+    <p class="subtitle">
+      Monitored dependencies, drift events &amp; verified remediation
+    </p>
 
     <section class="quota-bar" aria-label="Integration Health">
       <div class="quota-pill">Drift Rate:<strong>{drift_rate}</strong></div>
@@ -738,291 +823,34 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Datapi SelfHeal Drift Console — {org_id}</title>
-  <style>
-    :root {{
-      --bg: #09090b;
-      --surface: #111114;
-      --surface-alt: #18181b;
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #fafafa;
-      --muted: #a1a1aa;
-      --accent: #6366f1;
-      --ok-bg: rgba(16, 185, 129, 0.14);
-      --ok-fg: #34d399;
-      --warn-bg: rgba(245, 158, 11, 0.16);
-      --warn-fg: #fbbf24;
-      --pr-bg: rgba(99, 102, 241, 0.16);
-      --pr-fg: #818cf8;
-    }}
-    @media (prefers-color-scheme: light) {{
-      :root {{
-        --bg: #fafafa;
-        --surface: #ffffff;
-        --surface-alt: #f4f4f5;
-        --border: rgba(9, 9, 11, 0.1);
-        --text: #09090b;
-        --muted: #71717a;
-        --accent: #4f46e5;
-        --ok-bg: rgba(16, 185, 129, 0.12);
-        --ok-fg: #059669;
-        --warn-bg: rgba(245, 158, 11, 0.14);
-        --warn-fg: #d97706;
-        --pr-bg: rgba(79, 70, 229, 0.12);
-        --pr-fg: #4f46e5;
-      }}
-    }}
-    .icon {{
-      width: 15px;
-      height: 15px;
-      vertical-align: -2px;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 1.75;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }}
-    .pr-link {{ color: var(--pr-fg); text-decoration: none; }}
-    .pr-link:hover {{ text-decoration: underline; }}
-    .card-value, .mono {{ font-variant-numeric: tabular-nums; }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }}
-    .container {{
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 2rem 1.25rem 3rem;
-    }}
-    .header {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 1rem;
-      padding-bottom: 1.5rem;
-      border-bottom: 1px solid var(--border);
-    }}
-    .title {{
-      margin: 0;
-      font-size: 1.5rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }}
-    .subtitle {{
-      margin: 0.25rem 0 0;
-      color: var(--muted);
-      font-size: 0.9rem;
-    }}
-    .header-meta {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.75rem;
-    }}
-    .badge {{
-      display: inline-block;
-      padding: 0.25rem 0.65rem;
-      border-radius: 9999px;
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.03em;
-      text-transform: uppercase;
-    }}
-    .badge-plan {{
-      background: rgba(56, 189, 248, 0.18);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }}
-    .status-drifted {{
-      background: var(--warn-bg);
-      color: var(--warn-fg);
-    }}
-    .status-ok {{
-      background: var(--ok-bg);
-      color: var(--ok-fg);
-    }}
-    .badge-pr {{
-      background: var(--pr-bg);
-      color: var(--pr-fg);
-    }}
-    .quota-bar {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1rem;
-      margin: 1.25rem 0 1.5rem;
-    }}
-    .quota-pill {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.5rem;
-      padding: 0.6rem 0.9rem;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }}
-    .quota-pill strong {{
-      color: var(--text);
-      margin-left: 0.35rem;
-    }}
-    .grid {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 1rem;
-      margin-bottom: 2rem;
-    }}
-    .card {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.75rem;
-      padding: 1.1rem 1.25rem;
-    }}
-    .card-label {{
-      font-size: 0.8rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-    }}
-    .card-value {{
-      margin-top: 0.4rem;
-      font-size: 1.85rem;
-      font-weight: 700;
-      color: var(--text);
-    }}
-    .panel {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 0.75rem;
-      overflow: hidden;
-    }}
-    .panel-header {{
-      padding: 1rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }}
-    .panel-title {{
-      margin: 0;
-      font-size: 1rem;
-      font-weight: 600;
-    }}
-    .table-wrap {{
-      overflow-x: auto;
-    }}
-    table {{
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.875rem;
-    }}
-    th, td {{
-      text-align: left;
-      padding: 0.75rem 1rem;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }}
-    th {{
-      background: var(--surface-alt);
-      color: var(--muted);
-      font-size: 0.75rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      font-weight: 600;
-    }}
-    tbody tr:last-child td {{
-      border-bottom: none;
-    }}
-    .mono {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.82rem;
-    }}
-    .empty-state {{
-      text-align: center;
-      color: var(--muted);
-      padding: 2rem 1rem;
-    }}
-    .skip-link {{
-      position: absolute;
-      left: -9999px;
-      top: auto;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-    }}
-    .skip-link:focus {{
-      position: static;
-      width: auto;
-      height: auto;
-      display: inline-block;
-      margin: 0.5rem 1rem;
-      padding: 0.4rem 0.75rem;
-      background: var(--accent);
-      color: #ffffff;
-      border-radius: 6px;
-      text-decoration: none;
-    }}
-    :focus-visible {{
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }}
-    .action-link {{
-      display: inline-block;
-      padding: 0.3rem 0.65rem;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      color: var(--text);
-      text-decoration: none;
-      font-size: 0.8rem;
-      background: var(--surface);
-    }}
-    .action-link:hover {{
-      border-color: var(--accent);
-    }}
-    .filter-bar {{
-      display: flex;
-      gap: 0.4rem;
-      flex-wrap: wrap;
-    }}
-    .filter-link {{
-      padding: 0.2rem 0.55rem;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      text-decoration: none;
-      font-size: 0.75rem;
-    }}
-    .filter-link[aria-current="page"] {{
-      border-color: var(--accent);
-      color: var(--text);
-      background: var(--pr-bg);
-    }}
+{_FONT_LINKS}  <style>
+{_DATA_PI_CSS}
   </style>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="topbar">
+    <div class="brand-block">
+      <span class="brand">Datapi SelfHeal</span>
+      <span class="brand-context">drift console · <span class="mono">{org_id}</span></span>
+    </div>
+    <div class="topbar-meta">
+      <a
+        class="action-link"
+        href="/api/v1/events/export?org_id={org_q}&amp;format=csv"
+      >Export CSV</a>
+      <a
+        class="action-link"
+        href="/api/v1/events/export?org_id={org_q}&amp;format=jsonl"
+      >Export JSONL</a>
+      <span class="badge badge-plan plan-{plan_slug}">Plan: {plan}</span>
+    </div>
+  </div>
   <main id="main-content" class="container">
-    <header class="header">
-      <div>
-        <h1 class="title">Datapi SelfHeal Drift Console</h1>
-        <p class="subtitle">
-          Zero-PII Schema Drift Telemetry &amp; Verified Remediation —
-          Org: <span class="mono">{org_id}</span>
-        </p>
-      </div>
-      <div class="header-meta">
-        <a
-          class="action-link"
-          href="/api/v1/events/export?org_id={org_q}&amp;format=csv"
-        >Export CSV</a>
-        <a
-          class="action-link"
-          href="/api/v1/events/export?org_id={org_q}&amp;format=jsonl"
-        >Export JSONL</a>
-        <span class="badge badge-plan plan-{plan_slug}">Plan: {plan}</span>
-      </div>
-    </header>
+    <h1 class="page-title">Datapi SelfHeal Drift Console</h1>
+    <p class="subtitle">
+      Zero-PII Schema Drift Telemetry &amp; Verified Remediation
+    </p>
 
     <section class="quota-bar" aria-label="Plan Quotas">
       <div class="quota-pill">Rate Limit:<strong>{rpm_limit} req/min</strong></div>

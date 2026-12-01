@@ -5,72 +5,136 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Datapi SelfHeal — Verified API Maintenance</title>
 <meta name="description" content="Detect third-party API drift, identify affected code, and open verified draft pull requests automatically. Zero-PII by design.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #0b0f14; --panel: #11161d; --border: #1f2937;
-    --text: #e5e7eb; --muted: #9ca3af; --accent: #34d399; --accent2: #60a5fa;
+    --paper: #ffffff; --canvas: #f6f8fc; --ink: #151922; --muted: #515c70;
+    --rule: #dce2ea; --accent: #2348d8; --wash: #eef2ff;
+    --success: #176046; --warning: #8b4a0e; --danger: #a02b37;
+    --font-sans: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   * { box-sizing: border-box; margin: 0; }
-  body { background: var(--bg); color: var(--text); font: 16px/1.6 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
-  header { padding: 20px 0; border-bottom: 1px solid var(--border); }
-  .brand { font-weight: 700; font-size: 18px; }
+  body { background: var(--canvas); color: var(--ink); font: 15px/1.55 var(--font-sans); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 28px; }
+  code, .mono { font-family: var(--font-mono); font-size: 0.85em; font-variant-numeric: tabular-nums; }
+
+  /* Top bar — paper ground, rule hairline */
+  header { background: var(--paper); border-bottom: 1px solid var(--rule); }
+  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; max-width: 1100px; margin: 0 auto; }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
   .brand span { color: var(--accent); }
-  .hero { padding: 80px 0 60px; text-align: center; }
-  .hero h1 { font-size: 44px; line-height: 1.15; letter-spacing: -0.02em; }
+  nav { display: flex; align-items: center; gap: 22px; }
+  nav a { color: var(--muted); font-size: 12px; text-decoration: none; }
+  nav a:hover { color: var(--ink); }
+  .btn { display: inline-block; background: var(--accent); color: #fff; font-weight: 600;
+         font-size: 12px; padding: 8px 15px; border-radius: 8px; text-decoration: none; }
+  .btn:hover { filter: brightness(1.08); }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--rule); }
+  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Hero — paper card, mono eyebrow, big ink headline */
+  .hero-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px;
+               margin: 28px auto 0; padding: 44px 28px 40px; max-width: 1100px; }
+  .eyebrow { font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+             letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; margin-bottom: 14px; }
+  .hero h1 { font-size: 44px; line-height: 1.1; letter-spacing: -0.02em; font-weight: 700; }
   .hero h1 em { color: var(--accent); font-style: normal; }
-  .hero p { color: var(--muted); font-size: 19px; max-width: 640px; margin: 20px auto 32px; }
-  .cta { display: inline-block; background: var(--accent); color: #052e22; font-weight: 700;
-         padding: 14px 28px; border-radius: 10px; text-decoration: none; }
-  .cta.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); margin-left: 12px; }
-  section { padding: 48px 0; }
-  h2 { font-size: 28px; letter-spacing: -0.01em; margin-bottom: 24px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
-  .card h3 { font-size: 17px; margin-bottom: 8px; }
-  .card p { color: var(--muted); font-size: 15px; }
-  .flow { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: center; margin: 32px 0; }
-  .flow .step { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 20px; font-size: 15px; }
-  .flow .arrow { color: var(--accent); font-weight: 700; }
-  .badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .08em;
-           text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent);
-           border-radius: 999px; padding: 4px 12px; margin-bottom: 16px; }
-  .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  .price { font-size: 40px; font-weight: 800; }
-  .price small { font-size: 15px; color: var(--muted); font-weight: 400; }
-  ul { color: var(--muted); padding-left: 20px; }
+  .hero p { color: var(--muted); font-size: 15px; max-width: 580px; margin: 16px 0 26px; }
+  .install-chip { display: inline-block; background: var(--canvas); border: 1px solid var(--rule);
+                  border-radius: 8px; padding: 9px 16px; font-family: var(--font-mono);
+                  font-size: 13px; color: var(--ink); margin-right: 14px; }
+  .hero-cta-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+
+  /* Lifecycle pills — mono micro type, colored hairlines */
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 26px; }
+  .flow .pill { border-radius: 999px; border: 1px solid var(--rule); padding: 4px 11px;
+                font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+                letter-spacing: 0.06em; color: var(--muted); }
+  .flow .pill.accent { border-color: var(--accent); color: var(--accent); }
+  .flow .pill.warn { border-color: var(--warning); color: var(--warning); }
+  .flow .pill.ok { border-color: var(--success); color: var(--success); }
+  .flow .pill.approve { border: 1.5px dashed var(--ink); color: var(--ink); }
+  .flow .arrow { color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+
+  section { padding: 56px 0 8px; }
+  .section-label { font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+                   letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; }
+  h2 { font-size: 28px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 24px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .card { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 22px 24px; }
+  .card h3 { font-size: 14px; font-weight: 700; margin-bottom: 8px; letter-spacing: -0.01em; }
+  .card p { color: var(--muted); font-size: 13px; }
+  .card code { background: var(--canvas); border: 1px solid var(--rule); border-radius: 6px;
+               padding: 2px 7px; }
+
+  .try-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 24px; }
+  .try-card p { margin: 10px 0; color: var(--muted); font-size: 13px; }
+  .try-card code { background: var(--canvas); border: 1px solid var(--rule); border-radius: 6px;
+                   padding: 3px 9px; font-size: 12.5px; color: var(--ink); }
+  .try-card .step-num { font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+                        letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+
+  .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+  .price { font-size: 36px; font-weight: 700; letter-spacing: -0.02em; }
+  .price small { font-size: 13px; color: var(--muted); font-weight: 400; }
+  ul { color: var(--muted); padding-left: 18px; font-size: 13px; }
   li { margin: 6px 0; }
-  footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--muted); font-size: 14px; text-align: center; }
-  footer a { color: var(--accent2); text-decoration: none; }
-  code { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; font-size: 14px; }
-  @media (max-width: 640px) { .hero h1 { font-size: 32px; } }
+  .price-note { color: var(--muted); font-size: 12px; margin-top: 16px; }
+  .price-note a { color: var(--accent); }
+
+  footer { border-top: 1px solid var(--rule); background: var(--paper); margin-top: 56px; padding: 28px 0; }
+  footer .wrap { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+                 color: var(--muted); font-size: 12px; }
+  footer a { color: var(--accent); text-decoration: none; }
+
+  @media (max-width: 640px) { .hero h1 { font-size: 32px; } nav { display: none; } }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #161c27; --canvas: #0e1117; --ink: #e8edf5; --muted: #9aa6bb;
+      --rule: #2a3446; --accent: #7b93f5; --wash: #1d2740;
+      --success: #54c29b; --warning: #e0a458; --danger: #e5646e;
+    }
+    .btn { color: #0e1117; }
+  }
 </style>
 </head>
 <body>
-<header><div class="wrap"><div class="brand">Datapi <span>SelfHeal</span></div></div></header>
+<header><div class="topbar">
+  <div class="brand">datapi <span>selfheal</span></div>
+  <nav>
+    <a href="https://github.com/creova-gif/selfheal-api">GitHub</a>
+    <a href="https://github.com/creova-gif/selfheal-api#demo">Demo</a>
+    <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs">Docs</a>
+    <a class="btn" href="https://pypi.org/project/datapi-selfheal/">Get started</a>
+  </nav>
+</div></header>
 
-<div class="hero">
-  <div class="wrap">
-    <div class="badge">Verified API Maintenance</div>
-    <h1>Never paged by a third-party API change again.</h1>
-    <p>SelfHeal detects schema drift in upstream APIs, pinpoints the affected code in your repos, and opens a <strong>verified draft pull request</strong> — automatically. Zero-PII by design.</p>
-    <a class="cta" href="https://github.com/creova-gif/selfheal-api">Get started</a>
-    <a class="cta ghost" href="https://github.com/creova-gif/selfheal-api#demo">See the demo</a>
+<div class="wrap">
+<div class="hero-card hero">
+  <div class="eyebrow">Verified API Maintenance</div>
+  <h1>Never paged by a third-party API change <em>again</em>.</h1>
+  <p>SelfHeal detects schema drift in upstream APIs, pinpoints the affected code in your repos, and opens a <strong>verified draft pull request</strong> — automatically. Zero-PII by design.</p>
+  <div class="hero-cta-row">
+    <span class="install-chip">$ pip install datapi-selfheal</span>
+    <a class="btn" href="https://github.com/creova-gif/selfheal-api">Get started</a>
+    <a class="btn ghost" href="https://github.com/creova-gif/selfheal-api#demo">See the demo</a>
   </div>
+  <div class="flow">
+    <span class="pill accent">DETECT</span><span class="arrow">→</span>
+    <span class="pill warn">ANALYZE</span><span class="arrow">→</span>
+    <span class="pill">PATCH</span><span class="arrow">→</span>
+    <span class="pill ok">VERIFY</span><span class="arrow">→</span>
+    <span class="pill approve">APPROVE</span>
+  </div>
+</div>
 </div>
 
 <section><div class="wrap">
-  <h2>How it works</h2>
-  <div class="flow">
-    <div class="step">Upstream API changes</div><div class="arrow">→</div>
-    <div class="step">Drift detected (zero-PII)</div><div class="arrow">→</div>
-    <div class="step">Affected code identified</div><div class="arrow">→</div>
-    <div class="step">Verified patch</div><div class="arrow">→</div>
-    <div class="step">Draft PR for review</div>
-  </div>
-</div></section>
-
-<section><div class="wrap">
+  <div class="section-label">Capabilities</div>
   <h2>What you get</h2>
   <div class="grid">
     <div class="card"><h3>Closed-loop remediation</h3><p>Detection isn't enough — SelfHeal synthesizes a typed patch, verifies it against drifted <em>and</em> legacy payloads, then opens a draft PR. Humans stay in the loop.</p></div>
@@ -83,27 +147,30 @@
 </div></section>
 
 <section><div class="wrap">
+  <div class="section-label">Quickstart</div>
   <h2>Try it in 60 seconds</h2>
-  <div class="card">
-    <p style="margin-bottom:12px"><code>pip install datapi-selfheal</code></p>
-    <p style="margin-bottom:12px"><code>selfheal doctor</code> — verify your install</p>
-    <p style="margin-bottom:12px"><code>selfheal connect</code> — link a repo via the GitHub App</p>
-    <p><code>selfheal models init</code> — generate models from real payloads</p>
+  <div class="try-card">
+    <p><span class="step-num">01 · Install</span><br><code>pip install datapi-selfheal</code></p>
+    <p><span class="step-num">02 · Verify</span><br><code>selfheal doctor</code> — verify your install</p>
+    <p><span class="step-num">03 · Connect</span><br><code>selfheal connect</code> — link a repo via the GitHub App</p>
+    <p><span class="step-num">04 · Generate</span><br><code>selfheal models init</code> — generate models from real payloads</p>
   </div>
 </div></section>
 
 <section><div class="wrap">
-  <h2>Pricing</h2>
+  <div class="section-label">Pricing</div>
+  <h2>Plans</h2>
   <div class="pricing">
     <div class="card"><div class="price">$0<small>/mo</small></div><h3 style="margin-top:8px">Community</h3><ul><li>OSS CLI + detectors</li><li>Local verification gate</li><li>Community support</li></ul></div>
     <div class="card"><div class="price">$49<small>/mo</small></div><h3 style="margin-top:8px">Pro</h3><ul><li>Hosted control plane</li><li>Auto-heal draft PRs</li><li>Health console + alerts</li></ul></div>
     <div class="card"><div class="price">$199<small>/mo</small></div><h3 style="margin-top:8px">Team</h3><ul><li>Everything in Pro</li><li>Spec-watch + digest</li><li>Priority support</li></ul></div>
   </div>
-  <p style="color:var(--muted);font-size:14px;margin-top:16px">Pricing hypotheses — see <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs/commercial/pricing.md" style="color:var(--accent2)">docs/commercial/pricing.md</a>.</p>
+  <p class="price-note">Pricing hypotheses — see <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs/commercial/pricing.md">docs/commercial/pricing.md</a>.</p>
 </div></section>
 
 <footer><div class="wrap">
-  Datapi SelfHeal · MIT licensed · <a href="https://github.com/creova-gif/selfheal-api">GitHub</a> · <a href="https://github.com/creova-gif/selfheal-api/blob/main/SECURITY.md">Security</a>
+  <span>Datapi SelfHeal · MIT licensed</span>
+  <span><a href="https://github.com/creova-gif/selfheal-api">GitHub</a> · <a href="https://github.com/creova-gif/selfheal-api/blob/main/SECURITY.md">Security</a></span>
 </div></footer>
 </body>
 </html>

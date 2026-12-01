@@ -162,7 +162,7 @@ def test_render_dashboard_html_blocks_javascript_pr_urls_and_shows_drift_rate() 
     assert "Drift Rate:<strong>25.0%</strong>" in rendered
     assert 'href="javascript:alert(1)"' not in rendered
     assert 'href="https://github.com/acme/repo/pull/42"' in rendered
-    assert "prefers-color-scheme: light" in rendered
+    assert "prefers-color-scheme: dark" in rendered
 
 
 def test_render_dashboard_html_accessibility_and_export_links() -> None:

@@ -423,7 +423,8 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'",
+            "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com;"
+            " font-src https://fonts.gstatic.com",
         )
         self.end_headers()
         self.wfile.write(body)
