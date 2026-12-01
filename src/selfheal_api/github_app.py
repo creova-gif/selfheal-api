@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -7,13 +8,17 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
+
+from selfheal_api.github_jwt import JwtError, mint_app_jwt
 
 _GITHUB_API_VERSION = "2022-11-28"
 
@@ -560,3 +565,349 @@ class UrllibGitHubAppClient:
         if not isinstance(parsed, dict):
             raise ValueError("GitHub API response was not a JSON object")
         return parsed
+
+
+class GitHubAPIError(Exception):
+    """GitHub API failure. ``status_code`` is None for transport-level errors."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+class InstallationToken(BaseModel):
+    """Short-lived installation access token minted by GitHub."""
+
+    model_config = ConfigDict(frozen=True)
+
+    token: str
+    expires_at: float
+
+
+_TOKEN_EXPIRY_MARGIN_SECONDS = 120.0
+_JWT_CACHE_SECONDS = 540.0
+
+
+class GitHubAppAuth:
+    """GitHub App authentication: RS256 JWTs, installation tokens, git-data API.
+
+    Zero-runtime-dependency client built on urllib. Mints app JWTs via
+    ``github_jwt.mint_app_jwt`` and exchanges them for installation access
+    tokens, which are cached until shortly before expiry.
+    """
+
+    def __init__(
+        self,
+        app_id: str | int,
+        private_key_pem: str,
+        api_base_url: str = "https://api.github.com",
+        timeout_seconds: float = 10.0,
+        allow_insecure_http: bool = False,
+    ) -> None:
+        if not private_key_pem.strip():
+            raise ValueError("private_key_pem must be non-empty")
+        parsed = urllib.parse.urlparse(api_base_url)
+        if not allow_insecure_http:
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise ValueError(
+                    "api_base_url must use https:// (or set allow_insecure_http=True)"
+                )
+        elif parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("api_base_url must use http:// or https://")
+        self._app_id = str(app_id)
+        self._private_key_pem = private_key_pem
+        self._api_base_url = api_base_url.rstrip("/")
+        self._timeout_seconds = timeout_seconds
+        self._lock = threading.Lock()
+        self._jwt_cache: tuple[str, float] | None = None
+        self._token_cache: dict[int, InstallationToken] = {}
+
+    def app_jwt(self) -> str:
+        """Return a cached app JWT, reminting when older than ~9 minutes."""
+        now = time.time()
+        with self._lock:
+            if self._jwt_cache is not None and self._jwt_cache[1] > now:
+                return self._jwt_cache[0]
+            try:
+                jwt = mint_app_jwt(self._app_id, self._private_key_pem)
+            except JwtError as exc:
+                raise GitHubAPIError(f"JWT mint failed: {exc}") from exc
+            self._jwt_cache = (jwt, now + _JWT_CACHE_SECONDS)
+            return jwt
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        bearer: str,
+        body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+    ) -> Any:
+        url = f"{self._api_base_url}{path}"
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(
+            url,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "X-GitHub-Api-Version": _GITHUB_API_VERSION,
+                "User-Agent": "selfheal-api",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self._timeout_seconds) as response:
+                raw = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            raise GitHubAPIError(
+                f"GitHub API {method} {path} failed: HTTP {exc.code}: {detail}",
+                status_code=exc.code,
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise GitHubAPIError(
+                f"GitHub API {method} {path} transport error: {exc}"
+            ) from exc
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise GitHubAPIError(f"GitHub API {method} {path} returned invalid JSON") from exc
+
+    def installation_token(
+        self, installation_id: int, permissions: dict[str, str] | None = None
+    ) -> InstallationToken:
+        """Exchange the app JWT for an installation access token (cached)."""
+        now = time.time()
+        with self._lock:
+            cached = self._token_cache.get(installation_id)
+            if cached is not None and cached.expires_at - _TOKEN_EXPIRY_MARGIN_SECONDS > now:
+                return cached
+        body: dict[str, Any] = {}
+        if permissions:
+            body["permissions"] = permissions
+        payload = self._request(
+            "POST",
+            f"/app/installations/{installation_id}/access_tokens",
+            bearer=self.app_jwt(),
+            body=body,
+        )
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("installation token response was not a JSON object")
+        token = payload.get("token")
+        expires_raw = payload.get("expires_at")
+        if not isinstance(token, str) or not token or not isinstance(expires_raw, str):
+            raise GitHubAPIError("installation token response missing token/expires_at")
+        try:
+            expires_at = datetime.fromisoformat(
+                expires_raw.replace("Z", "+00:00")
+            ).timestamp()
+        except ValueError as exc:
+            raise GitHubAPIError(f"invalid expires_at: {expires_raw!r}") from exc
+        record = InstallationToken(token=token, expires_at=expires_at)
+        with self._lock:
+            self._token_cache[installation_id] = record
+        return record
+
+    def client_for_installation(self, installation_id: int) -> UrllibGitHubAppClient:
+        """Return a PR-capable client bound to a fresh installation token."""
+        token = self.installation_token(installation_id)
+        return UrllibGitHubAppClient(
+            token=token.token,
+            api_base_url=self._api_base_url,
+            timeout_seconds=self._timeout_seconds,
+            allow_insecure_http=self._api_base_url.startswith("http://"),
+        )
+
+    def _repo_request(
+        self,
+        installation_id: int,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+    ) -> Any:
+        token = self.installation_token(installation_id)
+        return self._request(
+            method, path, bearer=token.token, body=body, params=params
+        )
+
+    # --- git-data / contents helpers ---
+
+    def get_branch_sha(
+        self, installation_id: int, owner: str, repo: str, branch: str
+    ) -> str:
+        """Resolve ``refs/heads/<branch>`` to its commit SHA."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        if not branch or ".." in branch:
+            raise ValueError(f"Invalid branch: {branch!r}")
+        payload = self._repo_request(
+            installation_id,
+            "GET",
+            f"/repos/{owner}/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='/')}",
+        )
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("git ref response was not a JSON object")
+        obj = payload.get("object")
+        sha = obj.get("sha") if isinstance(obj, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise GitHubAPIError("git ref response missing object.sha")
+        return sha
+
+    def get_file(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        path: str,
+        ref: str,
+    ) -> tuple[bytes, str] | None:
+        """Read a file's contents and blob SHA via the contents API.
+
+        Returns ``None`` when the path does not exist at ``ref``.
+        """
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        if ".." in path.split("/"):
+            raise ValueError(f"Invalid path: {path!r}")
+        try:
+            payload = self._repo_request(
+                installation_id,
+                "GET",
+                f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(path, safe='/')}",
+                params={"ref": ref},
+            )
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("contents response was not a JSON object")
+        content_b64 = payload.get("content")
+        sha = payload.get("sha")
+        if (
+            payload.get("encoding") != "base64"
+            or not isinstance(content_b64, str)
+            or not isinstance(sha, str)
+        ):
+            raise GitHubAPIError("contents response missing base64 content/sha")
+        content = base64.b64decode("".join(content_b64.split()))
+        return content, sha
+
+    def create_blob(
+        self, installation_id: int, owner: str, repo: str, content: bytes
+    ) -> str:
+        """Create a blob and return its SHA."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        payload = self._repo_request(
+            installation_id,
+            "POST",
+            f"/repos/{owner}/{repo}/git/blobs",
+            body={
+                "content": base64.b64encode(content).decode("ascii"),
+                "encoding": "base64",
+            },
+        )
+        sha = payload.get("sha") if isinstance(payload, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise GitHubAPIError("create blob response missing sha")
+        return sha
+
+    def create_tree(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        base_tree_sha: str,
+        entries: list[dict[str, Any]],
+    ) -> str:
+        """Create a tree on top of ``base_tree_sha``; returns tree SHA."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        payload = self._repo_request(
+            installation_id,
+            "POST",
+            f"/repos/{owner}/{repo}/git/trees",
+            body={"base_tree": base_tree_sha, "tree": entries},
+        )
+        sha = payload.get("sha") if isinstance(payload, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise GitHubAPIError("create tree response missing sha")
+        return sha
+
+    def create_commit(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        message: str,
+        tree_sha: str,
+        parent_shas: list[str],
+    ) -> str:
+        """Create a commit; returns commit SHA."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        payload = self._repo_request(
+            installation_id,
+            "POST",
+            f"/repos/{owner}/{repo}/git/commits",
+            body={
+                "message": message,
+                "tree": tree_sha,
+                "parents": parent_shas,
+            },
+        )
+        sha = payload.get("sha") if isinstance(payload, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise GitHubAPIError("create commit response missing sha")
+        return sha
+
+    def create_ref(
+        self, installation_id: int, owner: str, repo: str, ref: str, sha: str
+    ) -> None:
+        """Create ``refs/heads/<ref>`` pointing at ``sha``."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        if not ref.startswith("refs/"):
+            ref = f"refs/heads/{ref}"
+        if ".." in ref:
+            raise ValueError(f"Invalid ref: {ref!r}")
+        self._repo_request(
+            installation_id,
+            "POST",
+            f"/repos/{owner}/{repo}/git/refs",
+            body={"ref": ref, "sha": sha},
+        )
+
+    def update_ref(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        ref: str,
+        sha: str,
+        force: bool = False,
+    ) -> None:
+        """Update an existing ref (e.g. ``heads/<branch>``) to ``sha``."""
+        _validate_slug(owner, "owner")
+        _validate_slug(repo, "repo")
+        if not ref.startswith("refs/"):
+            ref = f"refs/heads/{ref}"
+        if ".." in ref:
+            raise ValueError(f"Invalid ref: {ref!r}")
+        self._repo_request(
+            installation_id,
+            "PATCH",
+            f"/repos/{owner}/{repo}/git/{urllib.parse.quote(ref, safe='/')}",
+            body={"sha": sha, "force": force},
+        )
