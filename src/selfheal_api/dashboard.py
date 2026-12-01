@@ -106,6 +106,8 @@ class ConsoleSnapshot(BaseModel, frozen=True):
     patch_correctness: float | None = None
     regression_rate: float | None = None
     ttr_seconds_mean: float | None = None
+    watched_specs: list[dict[str, Any]] = Field(default_factory=list)
+    spec_events: list[dict[str, Any]] = Field(default_factory=list)
 
 
 _STATUS_BADGE_CLASS = {
@@ -146,6 +148,44 @@ def _render_binding_row(binding: dict[str, Any]) -> str:
         f'<td class="mono">{base}</td>'
         f'<td class="mono">{inst}</td>'
         f"<td>{models}</td>"
+        "</tr>"
+    )
+
+
+def _render_spec_row(spec: dict[str, Any]) -> str:
+    repo = _esc(spec.get("repo") or "—")
+    url = str(spec.get("spec_url") or "")
+    safe_url = _esc(url)
+    url_cell = (
+        f'<a class="pr-link mono" href="{safe_url}" '
+        'target="_blank" rel="noopener noreferrer">spec</a>'
+        if url.startswith(("https://", "http://"))
+        else '<span class="mono">—</span>'
+    )
+    version = _esc(spec.get("last_seen_version") or "—")
+    updated = _fmt_ts(spec.get("updated_at"))
+    return (
+        "<tr>"
+        f'<td class="mono">{repo}</td>'
+        f"<td>{url_cell}</td>"
+        f'<td class="mono">{version}</td>'
+        f'<td class="mono">{updated}</td>'
+        "</tr>"
+    )
+
+
+def _render_spec_event_row(event: dict[str, Any]) -> str:
+    ts = _fmt_ts(event.get("detected_at"))
+    repo = _esc(event.get("repo") or "—")
+    url = _esc(event.get("spec_url") or "—")
+    old_v = _esc(event.get("old_version") or "—")
+    new_v = _esc(event.get("new_version") or "unversioned")
+    return (
+        "<tr>"
+        f'<td class="mono">{ts}</td>'
+        f'<td class="mono">{repo}</td>'
+        f'<td class="mono">{url}</td>'
+        f'<td class="mono">{old_v} → {new_v}</td>'
         "</tr>"
     )
 
@@ -240,6 +280,29 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
             '<tr><td colspan="6" class="empty-state">'
             "No auto-heal runs yet. Enable auto-heal in org settings to "
             "generate verified remediation proposals."
+            "</td></tr>"
+        )
+
+    if snapshot.watched_specs:
+        specs_rows = "\n".join(
+            _render_spec_row(s) for s in snapshot.watched_specs
+        )
+    else:
+        specs_rows = (
+            '<tr><td colspan="4" class="empty-state">'
+            "No upstream specs watched. Register one with "
+            '<span class="mono">POST /connect/specs</span>.'
+            "</td></tr>"
+        )
+
+    if snapshot.spec_events:
+        spec_events_rows = "\n".join(
+            _render_spec_event_row(e) for e in snapshot.spec_events
+        )
+    else:
+        spec_events_rows = (
+            '<tr><td colspan="4" class="empty-state">'
+            "No contract version changes detected yet."
             "</td></tr>"
         )
 
@@ -590,6 +653,48 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
           </thead>
           <tbody>
             {runs_rows}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Watched Upstream Specs">
+      <div class="panel-header">
+        <h2 class="panel-title">Watched Upstream Specs</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Repository</th>
+              <th scope="col">Spec</th>
+              <th scope="col">Version</th>
+              <th scope="col">Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {specs_rows}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Contract Version Events">
+      <div class="panel-header">
+        <h2 class="panel-title">Contract Version Events</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Detected</th>
+              <th scope="col">Repo</th>
+              <th scope="col">Spec</th>
+              <th scope="col">Version Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {spec_events_rows}
           </tbody>
         </table>
       </div>

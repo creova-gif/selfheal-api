@@ -1328,6 +1328,13 @@ def create_server(
             os.environ.get("SELFHEAL_DIGEST_INTERVAL_SECONDS", "604800")
         )
         server_hosted.start_digest_scheduler(server, interval_seconds=interval)
+    specwatch_interval = float(
+        os.environ.get("SELFHEAL_SPECWATCH_INTERVAL_SECONDS", "0")
+    )
+    if specwatch_interval > 0:
+        server_hosted.start_specwatch_scheduler(
+            server, interval_seconds=specwatch_interval
+        )
     return server
 
 

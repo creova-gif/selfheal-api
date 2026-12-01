@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 from selfheal_api.billing import StripeAPIError
 from selfheal_api.dashboard import ConsoleSnapshot, render_console_html
 from selfheal_api.metrics import compute_remediation_metrics
+from selfheal_api.specwatch import (
+    MAX_WATCHED_SPECS_PER_ORG,
+    run_spec_watch_cycle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +109,29 @@ class HostedStateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_autoheal_runs_lookup
                 ON autoheal_runs(org_id, repo, model_name, run_id DESC);
+            CREATE TABLE IF NOT EXISTS watched_specs (
+                org_id TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                spec_url TEXT NOT NULL,
+                etag TEXT,
+                last_seen_version TEXT,
+                last_seen_hash TEXT,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (org_id, repo, spec_url)
+            );
+            CREATE TABLE IF NOT EXISTS spec_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                org_id TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                spec_url TEXT NOT NULL,
+                old_version TEXT,
+                new_version TEXT,
+                old_hash TEXT,
+                new_hash TEXT,
+                detected_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_spec_events_org
+                ON spec_events(org_id, event_id DESC);
             """
         )
         self._conn.commit()
@@ -422,6 +449,142 @@ class HostedStateStore:
             "original_source": str(row[3]),
             "pr_url": str(row[4]) if row[4] is not None else None,
         }
+
+    def upsert_watched_spec(self, org_id: str, repo: str, spec_url: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO watched_specs"
+                " (org_id, repo, spec_url, etag, last_seen_version,"
+                "  last_seen_hash, updated_at)"
+                " VALUES (?, ?, ?, NULL, NULL, NULL, ?)"
+                " ON CONFLICT(org_id, repo, spec_url) DO UPDATE SET"
+                " updated_at = excluded.updated_at",
+                (org_id, repo, spec_url, now),
+            )
+            self._conn.commit()
+
+    def count_watched_specs(self, org_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM watched_specs WHERE org_id = ?",
+                (org_id,),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def list_watched_specs(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        query = (
+            "SELECT org_id, repo, spec_url, etag, last_seen_version,"
+            " last_seen_hash, updated_at FROM watched_specs"
+        )
+        params: list[Any] = []
+        if org_id is not None:
+            query += " WHERE org_id = ?"
+            params.append(org_id)
+        query += " ORDER BY org_id, repo, spec_url"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [
+            {
+                "org_id": str(r[0]),
+                "repo": str(r[1]),
+                "spec_url": str(r[2]),
+                "etag": str(r[3]) if r[3] is not None else None,
+                "last_seen_version": str(r[4]) if r[4] is not None else None,
+                "last_seen_hash": str(r[5]) if r[5] is not None else None,
+                "updated_at": float(r[6]),
+            }
+            for r in rows
+        ]
+
+    def update_watched_spec_signature(
+        self,
+        org_id: str,
+        repo: str,
+        spec_url: str,
+        *,
+        etag: str | None,
+        version: str | None,
+        content_hash: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE watched_specs SET etag = ?, last_seen_version = ?,"
+                " last_seen_hash = ?, updated_at = ?"
+                " WHERE org_id = ? AND repo = ? AND spec_url = ?",
+                (etag, version, content_hash, time.time(), org_id, repo, spec_url),
+            )
+            self._conn.commit()
+
+    def update_watched_spec_etag(
+        self, org_id: str, repo: str, spec_url: str, etag: str
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE watched_specs SET etag = ?, updated_at = ?"
+                " WHERE org_id = ? AND repo = ? AND spec_url = ?",
+                (etag, time.time(), org_id, repo, spec_url),
+            )
+            self._conn.commit()
+
+    def record_spec_event(
+        self,
+        *,
+        org_id: str,
+        repo: str,
+        spec_url: str,
+        old_version: str | None,
+        new_version: str | None,
+        old_hash: str | None,
+        new_hash: str,
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO spec_events"
+                " (org_id, repo, spec_url, old_version, new_version,"
+                "  old_hash, new_hash, detected_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    org_id,
+                    repo,
+                    spec_url,
+                    old_version,
+                    new_version,
+                    old_hash,
+                    new_hash,
+                    time.time(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def list_spec_events(
+        self, org_id: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        query = (
+            "SELECT event_id, org_id, repo, spec_url, old_version,"
+            " new_version, detected_at FROM spec_events"
+        )
+        params: list[Any] = []
+        if org_id is not None:
+            query += " WHERE org_id = ?"
+            params.append(org_id)
+        query += " ORDER BY event_id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [
+            {
+                "event_id": int(r[0]),
+                "org_id": str(r[1]),
+                "repo": str(r[2]),
+                "spec_url": str(r[3]),
+                "old_version": str(r[4]) if r[4] is not None else None,
+                "new_version": str(r[5]) if r[5] is not None else None,
+                "detected_at": float(r[6]),
+            }
+            for r in rows
+        ]
 
     def begin_idempotency(self, key: str, ttl: float = 3600.0) -> bool:
         """Claim an idempotency key; False if already claimed within TTL."""
@@ -1187,6 +1350,24 @@ def start_digest_scheduler(server: Any, *, interval_seconds: float) -> threading
     return thread
 
 
+def start_specwatch_scheduler(
+    server: Any, *, interval_seconds: float
+) -> threading.Thread:
+    """In-process hourly spec-watch poller (EXP-19)."""
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval_seconds)
+            try:
+                run_spec_watch_cycle(server.hosted_store)
+            except Exception:
+                logger.exception("spec-watch cycle failed")
+
+    thread = threading.Thread(target=_loop, name="selfheal-specwatch", daemon=True)
+    thread.start()
+    return thread
+
+
 def _handle_org_settings_patch(
     handler: SelfHealRequestHandler, org_id: str
 ) -> None:
@@ -1306,6 +1487,62 @@ button{padding:.5rem 1rem;cursor:pointer}
     _html(handler, HTTPStatus.OK, html, allow_inline_script=True)
 
 
+def _handle_connect_specs_list(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    specs = handler.server.hosted_store.list_watched_specs(org_id)
+    _json(handler, HTTPStatus.OK, {"org_id": org_id, "specs": specs})
+
+
+def _handle_connect_specs_add(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    repo = str(body.get("repo") or "").strip()
+    spec_url = str(body.get("spec_url") or "").strip()
+    if not repo or "/" not in repo:
+        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "repo must be owner/name"})
+        return
+    if not spec_url.startswith(("https://", "http://")):
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "spec_url must be http(s)"},
+        )
+        return
+    store: HostedStateStore = handler.server.hosted_store
+    if store.get_repo_binding(org_id, repo) is None:
+        _json(handler, HTTPStatus.NOT_FOUND, {"error": "no repo binding"})
+        return
+    if store.count_watched_specs(org_id) >= MAX_WATCHED_SPECS_PER_ORG:
+        _json(handler, HTTPStatus.CONFLICT, {"error": "spec_watch_limit"})
+        return
+    store.upsert_watched_spec(org_id, repo, spec_url)
+    _json(handler, HTTPStatus.OK, {"org_id": org_id, "repo": repo, "spec_url": spec_url})
+
+
+def _handle_jobs_spec_watch(handler: SelfHealRequestHandler) -> None:
+    """POST /jobs/spec-watch — one poll cycle over watched specs (JOBS_TOKEN)."""
+    jobs_token = getattr(handler.server, "jobs_token", "") or ""
+    if not jobs_token:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    if not _RATE_LIMITER.allow(f"jobs-specwatch:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    if not hmac.compare_digest(_bearer_token(handler), jobs_token):
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+        return
+    body = _read_json_body(handler) or {}
+    org_id = str(body.get("org_id") or "").strip() or None
+    summary = run_spec_watch_cycle(handler.server.hosted_store, org_id=org_id)
+    _json(handler, HTTPStatus.OK, summary)
+
+
 def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
     """GET /console — per-org integration health console (EXP-15).
 
@@ -1345,6 +1582,8 @@ def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]
         patch_correctness=rm.patch_correctness,
         regression_rate=rm.regression_rate,
         ttr_seconds_mean=rm.ttr_seconds_mean,
+        watched_specs=store.list_watched_specs(org_id),
+        spec_events=store.list_spec_events(org_id, limit=20),
     )
     _html(handler, HTTPStatus.OK, render_console_html(snap))
 
@@ -1391,6 +1630,15 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "POST" and path == "/jobs/revert":
         _handle_jobs_revert(handler)
+        return True
+    if method == "POST" and path == "/jobs/spec-watch":
+        _handle_jobs_spec_watch(handler)
+        return True
+    if method == "GET" and path == "/connect/specs":
+        _handle_connect_specs_list(handler)
+        return True
+    if method == "POST" and path == "/connect/specs":
+        _handle_connect_specs_add(handler)
         return True
     if method == "PATCH" and path.startswith("/orgs/"):
         rest = path[len("/orgs/") :]
