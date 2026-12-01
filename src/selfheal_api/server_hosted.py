@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from selfheal_api.server import SelfHealRequestHandler
 
+from selfheal_api.billing import StripeAPIError
+
 _ORG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _STATE_NONCE_TTL_SECONDS = 600.0
 _INSTALL_TOKEN_TTL_SECONDS = 600.0
@@ -640,6 +642,107 @@ def _handle_connect_bind(handler: SelfHealRequestHandler) -> None:
     )
 
 
+def _handle_billing_checkout(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"billing-checkout:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    stripe_api = getattr(handler.server, "stripe_api", None)
+    if stripe_api is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    body = _read_json_body(handler)
+    if body is None:
+        return
+    plan = str(body.get("plan") or "").strip().lower()
+    price_ids = getattr(handler.server, "stripe_price_ids", {}) or {}
+    if plan == "free":
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": "free plan has no checkout; use portal to manage"},
+        )
+        return
+    price_id = price_ids.get(plan, "")
+    if not price_id:
+        _json(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            {"error": f"unknown or unconfigured plan: {plan!r}"},
+        )
+        return
+    base = getattr(handler.server, "public_base_url", "http://127.0.0.1:8080")
+    try:
+        session = stripe_api.post_form(
+            "/v1/checkout/sessions",
+            {
+                "mode": "subscription",
+                "client_reference_id": org_id,
+                "metadata[org_id]": org_id,
+                "metadata[plan]": plan,
+                "subscription_data[metadata][org_id]": org_id,
+                "subscription_data[metadata][plan]": plan,
+                "line_items[0][price]": price_id,
+                "line_items[0][quantity]": "1",
+                "success_url": f"{base}/dashboard?org_id={org_id}&billing=success",
+                "cancel_url": f"{base}/dashboard?org_id={org_id}&billing=cancel",
+            },
+        )
+    except StripeAPIError:
+        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
+        return
+    url = session.get("url")
+    if not isinstance(url, str) or not url:
+        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
+        return
+    _json(
+        handler,
+        HTTPStatus.OK,
+        {"checkout_url": url, "session_id": session.get("id")},
+    )
+
+
+def _handle_billing_portal(handler: SelfHealRequestHandler) -> None:
+    org_id = _require_api_key(handler)
+    if org_id is None:
+        return
+    if not _RATE_LIMITER.allow(f"billing-portal:{org_id}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    stripe_api = getattr(handler.server, "stripe_api", None)
+    if stripe_api is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    sub = handler.server.billing_store.get_subscription(org_id)
+    customer_id = sub.stripe_customer_id
+    if not customer_id:
+        _json(
+            handler,
+            HTTPStatus.CONFLICT,
+            {"error": "no stripe customer for org; complete checkout first"},
+        )
+        return
+    base = getattr(handler.server, "public_base_url", "http://127.0.0.1:8080")
+    try:
+        session = stripe_api.post_form(
+            "/v1/billing_portal/sessions",
+            {
+                "customer": customer_id,
+                "return_url": f"{base}/dashboard?org_id={org_id}",
+            },
+        )
+    except StripeAPIError:
+        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
+        return
+    url = session.get("url")
+    if not isinstance(url, str) or not url:
+        _json(handler, HTTPStatus.BAD_GATEWAY, {"error": "billing_provider_error"})
+        return
+    _json(handler, HTTPStatus.OK, {"portal_url": url})
+
+
 def _handle_install_done(handler: SelfHealRequestHandler) -> None:
     html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -704,6 +807,12 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "POST" and path == "/connect/bind":
         _handle_connect_bind(handler)
+        return True
+    if method == "POST" and path == "/billing/checkout-session":
+        _handle_billing_checkout(handler)
+        return True
+    if method == "POST" and path == "/billing/portal-session":
+        _handle_billing_portal(handler)
         return True
     if method == "DELETE" and path.startswith("/connect/keys/"):
         key_id = urllib.parse.unquote(path[len("/connect/keys/") :]).strip("/")

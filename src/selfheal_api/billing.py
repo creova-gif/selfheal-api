@@ -6,6 +6,9 @@ import json
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -669,3 +672,67 @@ def handle_stripe_webhook(
         "event_id": event_id,
         "event_type": event_type,
     }
+
+
+class StripeAPIError(Exception):
+    """Stripe API call failed (network or non-2xx response)."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class StripeAPI:
+    """Minimal Stripe REST client (stdlib urllib, form-encoded POST).
+
+    Zero-runtime-dependency, consistent with the GitHubAppAuth posture.
+    """
+
+    def __init__(
+        self,
+        secret_key: str,
+        api_base_url: str = "https://api.stripe.com",
+        timeout_seconds: float = 15.0,
+        allow_insecure_http: bool = False,
+    ) -> None:
+        if not secret_key.strip():
+            raise ValueError("secret_key must be non-empty")
+        parsed = urllib.parse.urlparse(api_base_url)
+        if not allow_insecure_http and (
+            parsed.scheme != "https" or not parsed.netloc
+        ):
+            raise ValueError("api_base_url must use https://")
+        self._secret_key = secret_key
+        self._api_base_url = api_base_url.rstrip("/")
+        self._timeout_seconds = timeout_seconds
+
+    def post_form(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        """POST form-encoded params; returns the decoded JSON object."""
+        body = urllib.parse.urlencode(params).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self._api_base_url}{path}",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self._secret_key}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout_seconds) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise StripeAPIError(
+                f"Stripe API error {exc.code}: {detail}", status_code=exc.code
+            ) from exc
+        except OSError as exc:
+            raise StripeAPIError(f"Stripe API unreachable: {exc}") from exc
+        try:
+            data: Any = json.loads(raw) if raw else {}
+        except json.JSONDecodeError as exc:
+            raise StripeAPIError("Stripe API returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise StripeAPIError("Stripe API returned non-object JSON")
+        return data

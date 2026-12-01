@@ -24,7 +24,11 @@ from urllib.parse import parse_qs, urlparse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from selfheal_api import server_hosted
-from selfheal_api.billing import BillingStore, handle_stripe_webhook
+from selfheal_api.billing import (
+    BillingStore,
+    StripeAPI,
+    handle_stripe_webhook,
+)
 from selfheal_api.dashboard import DashboardSnapshot, render_dashboard_html
 from selfheal_api.github_app import (
     GitHubAppAuth,
@@ -284,6 +288,9 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         github_app_slug: str | None = None,
         state_secret: str = "",
         github_app_auth: Any | None = None,
+        stripe_api: Any | None = None,
+        stripe_price_ids: dict[str, str] | None = None,
+        public_base_url: str = "http://127.0.0.1:8080",
     ) -> None:
         self.config = config
         self.registry = registry
@@ -296,6 +303,9 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         self.github_app_slug = github_app_slug
         self.state_secret = state_secret
         self.github_app_auth = github_app_auth
+        self.stripe_api = stripe_api
+        self.stripe_price_ids = stripe_price_ids or {}
+        self.public_base_url = public_base_url.rstrip("/")
         super().__init__(server_address, RequestHandlerClass)
 
 
@@ -1104,6 +1114,26 @@ def create_server(
             ).lower()
             in {"1", "true", "yes"},
         )
+    stripe_secret = os.environ.get("STRIPE_SECRET_KEY", "").strip()
+    stripe_api: StripeAPI | None = None
+    if stripe_secret:
+        stripe_api = StripeAPI(
+            secret_key=stripe_secret,
+            api_base_url=os.environ.get(
+                "STRIPE_API_BASE_URL", "https://api.stripe.com"
+            ),
+            allow_insecure_http=os.environ.get(
+                "STRIPE_API_INSECURE", ""
+            ).lower()
+            in {"1", "true", "yes"},
+        )
+    stripe_price_ids = {
+        "pro": os.environ.get("STRIPE_PRICE_PRO", "").strip(),
+        "team": os.environ.get("STRIPE_PRICE_TEAM", "").strip(),
+    }
+    public_base_url = os.environ.get(
+        "SELFHEAL_PUBLIC_BASE_URL", "http://127.0.0.1:8080"
+    ).strip()
     return SelfHealHTTPServer(
         (host, port),
         SelfHealRequestHandler,
@@ -1118,6 +1148,9 @@ def create_server(
         github_app_slug=github_app_slug,
         state_secret=state_secret,
         github_app_auth=github_app_auth,
+        stripe_api=stripe_api,
+        stripe_price_ids=stripe_price_ids,
+        public_base_url=public_base_url,
     )
 
 
