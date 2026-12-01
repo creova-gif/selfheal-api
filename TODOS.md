@@ -16,9 +16,10 @@
 - **Priority:** P3
 - **Depends on / blocked by:** First external tenants on the REST loop (validates the core before a second protocol family).
 
-### Launch Expansion Wave Plan (eng review 2026-11-30)
-- **W1:** T6 GH App auth, T9 connect/keys, T10 models init, T15 security base
-- **W2:** T8 billing, T14 notifiers+digest
-- **W3:** T13 auto-heal+gates, T16 console, T17 sandbox eval, T18 metrics
-- **W4:** T19 spec-watch, T20 commercial/docs, T11 PyPI, T12 deploy runbook (incl. `max-instances=1` + mounted `SELFHEAL_DB_PATH`), T21 demo
+### Launch Expansion Wave Plan (eng review 2026-11-30) — ALL WAVES COMPLETE
+- **W1:** T6 GH App auth (`35c7de9`), T9 connect/keys, T10 models init, T15 security base
+- **W2:** T8 billing, T14 notifiers + digest
+- **W3:** T13 auto-heal + EXP-18 gates (`7c81adb`, `830ef0c`), T16 console + T18 metrics (`f6c09c4`), T17 sandbox eval (`3c10d23`)
+- **W4:** T19 spec-watch (`c1e5687`), T20 commercial/docs (`d6d2c21`), T11 PyPI release (`eb2839f`), T12 deploy + doctor (`e49a6a8`), T21 demo (`705f573`)
+- **Verify:** ruff + mypy --strict + 295 tests green at HEAD `705f573`
 - **Post-launch TODO:** DB abstraction (`SELFHEAL_DATABASE_URL` → Postgres) once tenant count outgrows single-instance SQLite; revisit EXP-14 GraphQL/AsyncAPI after first external tenants.
