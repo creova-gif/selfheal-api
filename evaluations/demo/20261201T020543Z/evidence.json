@@ -1,0 +1,103 @@
+{
+  "run_id": "20261201T020543Z",
+  "duration_ms": null,
+  "steps": [
+    {
+      "step": "baseline",
+      "detail": "consumer repo @ e1321f40"
+    },
+    {
+      "step": "detection",
+      "detail": {
+        "has_drift": true,
+        "kinds": [
+          "type_mismatch"
+        ],
+        "issues": 1
+      }
+    },
+    {
+      "step": "affected-code",
+      "detail": {
+        "model": "Invoice",
+        "fields": [
+          "amount_cents"
+        ],
+        "file": "models/billing_models.py"
+      }
+    },
+    {
+      "step": "repair",
+      "detail": {
+        "applied": true,
+        "actions": 1,
+        "verified": true
+      }
+    },
+    {
+      "step": "pull-request",
+      "detail": {
+        "branch": "selfheal/fix-invoice-drift",
+        "sha": "2b91cd56",
+        "draft": true
+      }
+    }
+  ],
+  "drift_report": {
+    "model_name": "Invoice",
+    "has_drift": true,
+    "issues": [
+      {
+        "kind": "type_mismatch",
+        "path": [
+          "amount_cents"
+        ],
+        "expected_type": "int",
+        "observed_kind": "<int_str>",
+        "candidate_source_path": null
+      }
+    ],
+    "redacted_snapshot": {
+      "id": "<str>",
+      "customer_email": "<str>",
+      "amount_cents": "<int_str>",
+      "currency": "<str>",
+      "paid": "<bool>"
+    },
+    "flat_observed_kinds": {
+      "id": "<str>",
+      "customer_email": "<str>",
+      "amount_cents": "<int_str>",
+      "currency": "<str>",
+      "paid": "<bool>"
+    },
+    "elapsed_ms": 3.62
+  },
+  "patch_plan": {
+    "model_name": "Invoice",
+    "actions": [
+      {
+        "target_model": "Invoice",
+        "target_field": "amount_cents",
+        "drift_kind": "type_mismatch",
+        "expected_type": "int",
+        "observed_kind": "<int_str>",
+        "source_path": null,
+        "target_parent_path": [],
+        "nested_path": []
+      }
+    ]
+  },
+  "verification": {
+    "passed": true,
+    "syntax_valid": true,
+    "drifted_payload_valid": true,
+    "legacy_payload_valid": true,
+    "error_detail": null
+  },
+  "artifacts": [
+    "patched_models.py",
+    "pr.diff",
+    "PR.md"
+  ]
+}
