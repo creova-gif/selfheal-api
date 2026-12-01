@@ -23,6 +23,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from selfheal_api.modelgen import (
+    emit_pydantic,
+    emit_zod,
+    infer_object_schema,
+    load_payload_samples,
+)
 from selfheal_api.replay import load_jsonl_samples, run_replay_corpus
 from sentinel.detector import detect_drift
 from sentinel.guard import compute_drift_fingerprint
@@ -401,6 +407,35 @@ def build_parser() -> argparse.ArgumentParser:
         default="selfheal.config.json",
         help="Path to selfheal.config.json to merge org settings into",
     )
+
+    models_p = sub.add_parser(
+        "models", help="Generate Pydantic/Zod models from JSON payload samples"
+    )
+    models_sub = models_p.add_subparsers(dest="models_command", required=True)
+    models_init_p = models_sub.add_parser(
+        "init", help="Infer a model schema from payload file(s) or a directory"
+    )
+    models_init_p.add_argument(
+        "--payload",
+        required=True,
+        help="Path to a JSON payload file, or a directory of *.json samples",
+    )
+    models_init_p.add_argument(
+        "--name",
+        default=None,
+        help="Model name (default: inferred from payload file stem)",
+    )
+    models_init_p.add_argument(
+        "--format",
+        choices=("pydantic", "zod"),
+        default="pydantic",
+        help="Output format (default: pydantic)",
+    )
+    models_init_p.add_argument(
+        "--out",
+        default=None,
+        help="Output file path (default: stdout)",
+    )
     return parser
 
 
@@ -582,6 +617,39 @@ def _http_json(
         return exc.code, payload
 
 
+def _cmd_models_init(args: argparse.Namespace) -> int:
+    """Generate a Pydantic or Zod model from user-supplied JSON payload samples."""
+    payload_path = Path(args.payload)
+    try:
+        samples = load_payload_samples(payload_path)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    model_name = args.name or payload_path.stem
+    if not model_name.isidentifier():
+        model_name = "".join(
+            c if c.isalnum() or c == "_" else "_" for c in model_name
+        ).strip("_") or "GeneratedModel"
+        if model_name[0].isdigit():
+            model_name = "M" + model_name
+    if model_name != args.name:
+        model_name = model_name[:1].upper() + model_name[1:]
+
+    root = infer_object_schema(samples)
+    if args.format == "zod":
+        output = emit_zod(model_name, root)
+    else:
+        output = emit_pydantic(model_name, root)
+
+    if args.out is not None:
+        _atomic_write(Path(args.out), output)
+        print(f"wrote {args.out}", file=sys.stderr)
+    else:
+        print(output.rstrip("\n"))
+    return 0
+
+
 def _cmd_connect(args: argparse.Namespace) -> int:
     """Exchange an install token for an org API key and persist org settings."""
     server = (args.server or os.environ.get("SELFHEAL_API_BASE_URL") or "").strip()
@@ -674,6 +742,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_schema(args)
     if args.command == "connect":
         return _cmd_connect(args)
+    if args.command == "models":
+        if args.models_command == "init":
+            return _cmd_models_init(args)
 
     try:
         model_path, model_cls = _load_model_from_spec(args.model)
