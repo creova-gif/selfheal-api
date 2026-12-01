@@ -23,9 +23,11 @@ from urllib.parse import parse_qs, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from selfheal_api import server_hosted
 from selfheal_api.billing import BillingStore, handle_stripe_webhook
 from selfheal_api.dashboard import DashboardSnapshot, render_dashboard_html
 from selfheal_api.github_app import (
+    GitHubAppAuth,
     InstallationRegistry,
     handle_github_webhook,
 )
@@ -40,6 +42,7 @@ from selfheal_api.notifier import (
     SignedWebhookNotifier,
     UrllibSlackNotifier,
 )
+from selfheal_api.server_hosted import HostedStateStore
 from sentinel.detector import detect_drift
 from sentinel.guard import DriftDeduplicator, compute_drift_fingerprint
 from sentinel.llm_fallback import AnthropicSchemaMappingProvider
@@ -277,6 +280,10 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         installation_registry: InstallationRegistry | None = None,
         drift_ledger: DriftLedger | None = None,
         notifier: AlertNotifier | None = None,
+        hosted_store: HostedStateStore | None = None,
+        github_app_slug: str | None = None,
+        state_secret: str = "",
+        github_app_auth: Any | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -285,6 +292,10 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         self.installation_registry = installation_registry or InstallationRegistry()
         self.drift_ledger = drift_ledger or DriftLedger()
         self.notifier = notifier
+        self.hosted_store = hosted_store or HostedStateStore()
+        self.github_app_slug = github_app_slug
+        self.state_secret = state_secret
+        self.github_app_auth = github_app_auth
         super().__init__(server_address, RequestHandlerClass)
 
 
@@ -477,6 +488,8 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        if server_hosted.dispatch(self):
+            return
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         query = parse_qs(parsed_url.query)
@@ -750,6 +763,8 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:
+        if server_hosted.dispatch(self):
+            return
         path = self.path.split("?", 1)[0]
         if path == "/webhooks/drift":
             self._handle_drift_webhook()
@@ -1061,6 +1076,24 @@ def create_server(
         ledger.prune_older_than(resolved_config.retention_days * 86400.0)
     billing_store = BillingStore(db_path=resolved_config.db_path)
     installation_registry = InstallationRegistry(db_path=resolved_config.db_path)
+    hosted_store = HostedStateStore(db_path=resolved_config.db_path)
+    github_app_slug = os.environ.get("SELFHEAL_GITHUB_APP_SLUG", "").strip() or None
+    state_secret = os.environ.get("SELFHEAL_STATE_SECRET", "")
+    github_app_id = os.environ.get("SELFHEAL_GITHUB_APP_ID", "").strip()
+    github_app_key = os.environ.get("SELFHEAL_GITHUB_APP_PRIVATE_KEY", "")
+    github_app_auth: GitHubAppAuth | None = None
+    if github_app_id and github_app_key:
+        github_app_auth = GitHubAppAuth(
+            app_id=github_app_id,
+            private_key_pem=github_app_key,
+            api_base_url=os.environ.get(
+                "SELFHEAL_GITHUB_API_BASE_URL", "https://api.github.com"
+            ),
+            allow_insecure_http=os.environ.get(
+                "SELFHEAL_GITHUB_API_INSECURE", ""
+            ).lower()
+            in {"1", "true", "yes"},
+        )
     return SelfHealHTTPServer(
         (host, port),
         SelfHealRequestHandler,
@@ -1071,6 +1104,10 @@ def create_server(
         billing_store=billing_store,
         installation_registry=installation_registry,
         notifier=resolved_notifier,
+        hosted_store=hosted_store,
+        github_app_slug=github_app_slug,
+        state_secret=state_secret,
+        github_app_auth=github_app_auth,
     )
 
 
