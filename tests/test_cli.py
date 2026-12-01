@@ -729,7 +729,7 @@ def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--version"])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
-    assert "selfheal 0.2.0" in captured.out
+    assert "selfheal 0.3.0" in captured.out
 
 
 def test_cli_init_creates_skips_and_overwrites(

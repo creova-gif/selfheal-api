@@ -9,7 +9,7 @@
 
 [![CI](https://github.com/creova-gif/selfheal-api/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/selfheal-api/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: 0.2.0](https://img.shields.io/badge/version-0.2.0-informational.svg)](CHANGELOG.md)
+[![Version: 0.3.0](https://img.shields.io/badge/version-0.3.0-informational.svg)](CHANGELOG.md)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 
 Datapi SelfHeal detects third-party API payload drift at the system boundary, redacts all scalar values into structural primitives before analysis, and synthesizes `libcst` adapter patches that pass strict sandbox verification (`verify_patch`, `mypy --strict`, and `pytest`) before a pull request is opened.
@@ -44,7 +44,13 @@ Modern integrations break silently when upstream webhooks or REST APIs rename fi
 
 ## Installation
 
-Requires **Python 3.12+**:
+Requires **Python 3.12+**. From PyPI:
+
+```bash
+pip install selfheal-api
+```
+
+Or from source:
 
 ```bash
 git clone https://github.com/creova-gif/selfheal-api.git
@@ -53,6 +59,12 @@ cd selfheal-api
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+```
+
+One-command E2E demo (seeded upstream drift → detection → verified patch → reviewable draft-PR artifact):
+
+```bash
+scripts/demo/run.sh   # evidence lands in evaluations/demo/<timestamp>/
 ```
 
 Run the quality gates locally:
@@ -82,6 +94,12 @@ selfheal schema --model path/to/models.py:Invoice --format openapi --out openapi
 
 # Replay a JSONL corpus against a Pydantic model
 selfheal replay --model path/to/models.py:Invoice --corpus samples.jsonl
+
+# Hosted onboarding: exchange a GitHub App install token for an org API key
+selfheal connect --install-token "$INSTALL_TOKEN" --repo owner/repo
+
+# Generate Pydantic (or Zod) models from captured payload samples
+selfheal models init --samples samples/*.json --format pydantic --out models.py
 
 # Synthesize a libcst patch, run verify_patch + mypy --strict --shadow-file + pytest,
 # preview the unified diff, emit TypeScript Zod & OpenAPI 3.1 outputs, write, and open a PR
@@ -180,7 +198,10 @@ Endpoints:
 - `POST /webhooks/drift`: multi-tenant drift ingestion with HMAC verification, rate limiting, and Slack/webhook alerting.
 - `POST /webhooks/stripe` & `POST /webhooks/github`: Stripe billing and GitHub App installation webhook handlers.
 - `GET /dashboard`: WCAG 2.1 AA self-contained, CSP-strict HTML5 Drift Console with audit export links.
+- `GET /console`: per-org integration health console (monitored dependencies, drift events, remediation proposals, verification evidence, PR status, spec-watch panels) scoped by `shk_*` API key.
 - `GET /api/v1/events` (`?limit=...&offset=...&model=...`), `GET /api/v1/events/export` (`?format=csv|jsonl`), and `GET /api/v1/summary`: SQLite WAL zero-PII drift event ledger and audit export APIs.
+- `POST /jobs/digest`, `POST /jobs/spec-watch`, `POST /jobs/revert`: jobs-token-guarded schedulers and the auto-heal revert path.
+- `POST /orgs/<id>/install`, `POST /orgs/<id>/connect`, `POST /orgs/<id>/billing/*`: GitHub App install flow, repo binding + API keys, and Stripe checkout/portal.
 
 ## Configuration
 
@@ -202,6 +223,22 @@ See [`.env.example`](.env.example) for a starter template. The hosted server (`s
 | `SELFHEAL_ALERT_WEBHOOK_URL` | `""` | Optional `https://` generic webhook URL for signed `DriftAlert` notifications. |
 | `SELFHEAL_ALERT_WEBHOOK_SECRET` | `""` | Optional HMAC-SHA256 secret (`X-SelfHeal-Signature`) for `SELFHEAL_ALERT_WEBHOOK_URL`. |
 | `ANTHROPIC_API_KEY` | `""` | API key for `AnthropicSchemaMappingProvider` when `--llm-fallback` is enabled. |
+| `SELFHEAL_STATE_SECRET` | `""` | HMAC secret for hosted install-state nonces. |
+| `SELFHEAL_JOBS_TOKEN` | `""` | Bearer token guarding `POST /jobs/*` endpoints. |
+| `SELFHEAL_GITHUB_APP_ID` / `SELFHEAL_GITHUB_APP_PRIVATE_KEY` / `SELFHEAL_GITHUB_APP_SLUG` | `""` | GitHub App credentials for installation tokens, repo reads, and draft-PR creation. |
+| `STRIPE_SECRET_KEY` / `STRIPE_PRICE_PRO` / `STRIPE_PRICE_TEAM` | `""` | Stripe billing configuration for hosted plans. |
+| `SELFHEAL_DIGEST_INTERVAL_SECONDS` / `SELFHEAL_SPECWATCH_INTERVAL_SECONDS` | `604800` / `3600` | In-process scheduler intervals (`SELFHEAL_*_SCHEDULER=inprocess` to enable). |
+
+## Documentation
+
+- [`docs/product/PRD.md`](docs/product/PRD.md) — product requirements
+- [`docs/architecture/overview.md`](docs/architecture/overview.md) — system architecture
+- [`docs/design/`](docs/design/) — design system specification
+- [`docs/security/`](docs/security/) — data handling + sandbox evaluation
+- [`docs/operations/runbooks.md`](docs/operations/runbooks.md) — incident runbooks
+- [`docs/deploy-cloud-run.md`](docs/deploy-cloud-run.md) — Cloud Run deployment
+- [`docs/commercial/pricing.md`](docs/commercial/pricing.md) — pricing hypotheses
+- [`research/`](research/) — market, competitor, and technical research
 
 ## Benchmarks
 

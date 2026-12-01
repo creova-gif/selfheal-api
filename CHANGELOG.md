@@ -5,7 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-01
+
+### Added — Hosted Launch Expansion (EXP-6..EXP-21)
+
+- **GitHub App control plane (EXP-6/EXP-7)**: RS256 app JWT auth (`github_jwt.py`, zero runtime deps), installation-token exchange with caching, install-state nonce flow, org provisioning, `shk_*` org API keys, and repo bindings.
+- **CLI onboarding (EXP-8/EXP-9)**: `selfheal connect` exchanges install tokens for org API keys and links repositories; `selfheal models init` generates Pydantic/Zod models from captured JSON payload samples (`modelgen.py`).
+- **Billing (EXP-7)**: Stripe checkout/portal/webhook routes, plan enforcement via `BillingStore`, `STRIPE_PRICE_PRO`/`STRIPE_PRICE_TEAM` env config.
+- **Notifications & digest (EXP-13)**: Slack + generic webhook notifiers, email alerts, idempotent `POST /jobs/digest` weekly per-org digest with in-process scheduler.
+- **Sandboxed auto-heal (EXP-12/EXP-13)**: `autoheal.py` pipeline — drift event → sandboxed synthesizer subprocess (`_sandbox_exec.py`, rlimit isolation) → verified patch → **draft-only** GitHub PR via git-data API; high-impact drift kinds gated behind per-org `auto_heal_allowed_kinds`; below-confidence/no-op patches escalate (notify + hold, no PR); `POST /jobs/revert` opens a revert PR restoring `original_source`; `autoheal_runs` provenance table.
+- **Integration health console (EXP-15)**: `/console` server-rendered per-org dashboard — monitored dependencies, drift events, remediation proposals, verification evidence, PR status, spec-watch panels; XSS-safe via `_esc`/`_html` with CSP.
+- **Sandbox evaluation (EXP-16)**: `docs/security/sandbox-eval.md` — Boxlet/Keelway vendor evaluation; decision recorded to keep the rlimit-subprocess baseline.
+- **Metrics (EXP-17)**: `metrics.py` — detection precision, false-positive rate, patch correctness, regression rate, and time-to-remediation computed from `drift_ledger` + `autoheal_runs`; surfaced on `/metrics` and the console.
+- **Contract version tracking (EXP-19)**: `specwatch.py` — `watched_specs`/`spec_events` tables, `POST /jobs/spec-watch` (jobs-token), hourly in-process scheduler, console panels.
+- **Commercial & docs package (EXP-20)**: `docs/product/PRD.md`, `docs/architecture/overview.md`, `docs/design/`, `docs/security/data-handling.md`, `docs/operations/runbooks.md`, `docs/commercial/pricing.md`, `research/{market,competitors,technical}/`, dependabot, and PyPI trusted-publishing release workflow (OIDC, no stored secrets).
+- **Deploy runbook (EXP-11)**: `deploy/cloudrun.yaml` (single-instance per eng-review D4: `maxScale=1`, SQLite on gcsfuse-mounted `SELFHEAL_DB_PATH`, Secret Manager bindings), `docs/deploy-cloud-run.md`, and `selfheal doctor --deploy-url` hosted env + `/healthz` checks.
+- **E2E demo (EXP-21)**: `scripts/demo/run.sh` — one-command seeded upstream drift → detection → affected-code → verified patch → reviewable draft-PR artifact with `evidence.json` under `evaluations/demo/`.
 
 ### Added
 - **Milestone 9 (CLI Scaffolding & Schema Export)**:

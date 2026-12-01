@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datapi SelfHeal — Verified API Maintenance</title>
+<meta name="description" content="Detect third-party API drift, identify affected code, and open verified draft pull requests automatically. Zero-PII by design.">
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #11161d; --border: #1f2937;
+    --text: #e5e7eb; --muted: #9ca3af; --accent: #34d399; --accent2: #60a5fa;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.6 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+  header { padding: 20px 0; border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 700; font-size: 18px; }
+  .brand span { color: var(--accent); }
+  .hero { padding: 80px 0 60px; text-align: center; }
+  .hero h1 { font-size: 44px; line-height: 1.15; letter-spacing: -0.02em; }
+  .hero h1 em { color: var(--accent); font-style: normal; }
+  .hero p { color: var(--muted); font-size: 19px; max-width: 640px; margin: 20px auto 32px; }
+  .cta { display: inline-block; background: var(--accent); color: #052e22; font-weight: 700;
+         padding: 14px 28px; border-radius: 10px; text-decoration: none; }
+  .cta.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); margin-left: 12px; }
+  section { padding: 48px 0; }
+  h2 { font-size: 28px; letter-spacing: -0.01em; margin-bottom: 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  .card h3 { font-size: 17px; margin-bottom: 8px; }
+  .card p { color: var(--muted); font-size: 15px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: center; margin: 32px 0; }
+  .flow .step { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 20px; font-size: 15px; }
+  .flow .arrow { color: var(--accent); font-weight: 700; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .08em;
+           text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent);
+           border-radius: 999px; padding: 4px 12px; margin-bottom: 16px; }
+  .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .price { font-size: 40px; font-weight: 800; }
+  .price small { font-size: 15px; color: var(--muted); font-weight: 400; }
+  ul { color: var(--muted); padding-left: 20px; }
+  li { margin: 6px 0; }
+  footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--muted); font-size: 14px; text-align: center; }
+  footer a { color: var(--accent2); text-decoration: none; }
+  code { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; font-size: 14px; }
+  @media (max-width: 640px) { .hero h1 { font-size: 32px; } }
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="brand">Datapi <span>SelfHeal</span></div></div></header>
+
+<div class="hero">
+  <div class="wrap">
+    <div class="badge">Verified API Maintenance</div>
+    <h1>Never paged by a third-party API change again.</h1>
+    <p>SelfHeal detects schema drift in upstream APIs, pinpoints the affected code in your repos, and opens a <strong>verified draft pull request</strong> — automatically. Zero-PII by design.</p>
+    <a class="cta" href="https://github.com/creova-gif/selfheal-api">Get started</a>
+    <a class="cta ghost" href="https://github.com/creova-gif/selfheal-api#demo">See the demo</a>
+  </div>
+</div>
+
+<section><div class="wrap">
+  <h2>How it works</h2>
+  <div class="flow">
+    <div class="step">Upstream API changes</div><div class="arrow">→</div>
+    <div class="step">Drift detected (zero-PII)</div><div class="arrow">→</div>
+    <div class="step">Affected code identified</div><div class="arrow">→</div>
+    <div class="step">Verified patch</div><div class="arrow">→</div>
+    <div class="step">Draft PR for review</div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>What you get</h2>
+  <div class="grid">
+    <div class="card"><h3>Closed-loop remediation</h3><p>Detection isn't enough — SelfHeal synthesizes a typed patch, verifies it against drifted <em>and</em> legacy payloads, then opens a draft PR. Humans stay in the loop.</p></div>
+    <div class="card"><h3>Zero-PII boundary</h3><p>Payloads are redacted to structural primitives before analysis. No customer data leaves your boundary — not to the LLM, not to storage, not to alerts.</p></div>
+    <div class="card"><h3>Integration health console</h3><p>Per-org dashboard: monitored dependencies, drift events, remediation proposals, verification evidence, and PR status — all in one place.</p></div>
+    <div class="card"><h3>Contract version tracking</h3><p>Watch upstream OpenAPI/JSON Schema specs on a schedule. Know a breaking change shipped before your customers do.</p></div>
+    <div class="card"><h3>Safe rollback &amp; escalation</h3><p>One-command revert PRs restore the last known-good source. Uncertain repairs escalate to a human instead of guessing.</p></div>
+    <div class="card"><h3>Measured, not vibes</h3><p>Detection precision, false-positive rate, patch correctness, regression rate, and time-to-remediation — computed from your own ledger.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Try it in 60 seconds</h2>
+  <div class="card">
+    <p style="margin-bottom:12px"><code>pip install selfheal-api</code></p>
+    <p style="margin-bottom:12px"><code>selfheal doctor</code> — verify your install</p>
+    <p style="margin-bottom:12px"><code>selfheal connect</code> — link a repo via the GitHub App</p>
+    <p><code>selfheal models init</code> — generate models from real payloads</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Pricing</h2>
+  <div class="pricing">
+    <div class="card"><div class="price">$0<small>/mo</small></div><h3 style="margin-top:8px">Community</h3><ul><li>OSS CLI + detectors</li><li>Local verification gate</li><li>Community support</li></ul></div>
+    <div class="card"><div class="price">$49<small>/mo</small></div><h3 style="margin-top:8px">Pro</h3><ul><li>Hosted control plane</li><li>Auto-heal draft PRs</li><li>Health console + alerts</li></ul></div>
+    <div class="card"><div class="price">$199<small>/mo</small></div><h3 style="margin-top:8px">Team</h3><ul><li>Everything in Pro</li><li>Spec-watch + digest</li><li>Priority support</li></ul></div>
+  </div>
+  <p style="color:var(--muted);font-size:14px;margin-top:16px">Pricing hypotheses — see <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs/commercial/pricing.md" style="color:var(--accent2)">docs/commercial/pricing.md</a>.</p>
+</div></section>
+
+<footer><div class="wrap">
+  Datapi SelfHeal · MIT licensed · <a href="https://github.com/creova-gif/selfheal-api">GitHub</a> · <a href="https://github.com/creova-gif/selfheal-api/blob/main/SECURITY.md">Security</a>
+</div></footer>
+</body>
+</html>
