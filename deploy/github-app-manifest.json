@@ -1,0 +1,23 @@
+{
+  "name": "Datapi SelfHeal",
+  "description": "Detects upstream API schema drift and opens verified draft pull requests.",
+  "url": "https://creova-gif.github.io/selfheal-api/",
+  "hook_attributes": {
+    "url": "https://<host>/webhooks/github",
+    "active": true
+  },
+  "redirect_url": "https://<host>/install/callback",
+  "callback_urls": [
+    "https://<host>/install/callback"
+  ],
+  "public": false,
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "metadata": "read"
+  },
+  "default_events": [
+    "installation",
+    "installation_repositories"
+  ]
+}
