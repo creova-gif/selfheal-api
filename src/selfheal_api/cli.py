@@ -363,7 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p.add_argument(
         "--deploy-url",
         default=None,
-        help="Optional hosted base URL to probe /healthz (deploy-config check)",
+        help="Optional hosted base URL to probe health endpoints (deploy-config check)",
     )
 
     init_p = sub.add_parser(
@@ -521,13 +521,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     deploy_report: dict[str, Any] = {"env": deploy_env}
     deploy_url = (args.deploy_url or "").strip().rstrip("/")
     if deploy_url:
+        # Cloud Run's edge intercepts the literal path /healthz and returns
+        # its own 404 before the request reaches the app, so fall back to
+        # the other probe paths the server exposes.
         healthz_ok = False
-        try:
-            req = urllib.request.Request(f"{deploy_url}/healthz", method="GET")
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                healthz_ok = resp.status == 200
-        except (urllib.error.URLError, OSError, ValueError):
-            healthz_ok = False
+        for probe in ("/healthz", "/livez", "/readyz"):
+            try:
+                req = urllib.request.Request(f"{deploy_url}{probe}", method="GET")
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    if resp.status == 200:
+                        healthz_ok = True
+                        break
+            except (urllib.error.URLError, OSError, ValueError):
+                continue
         deploy_report["healthz"] = {"url": deploy_url, "ok": healthz_ok}
 
     if args.json:
@@ -580,7 +586,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if "healthz" in deploy_report:
             hz = deploy_report["healthz"]
             lines.append(
-                f"[{'ok' if hz['ok'] else 'FAIL'}] deploy /healthz "
+                f"[{'ok' if hz['ok'] else 'FAIL'}] deploy health "
                 f"({hz['url']})"
             )
         print("\n".join(lines))

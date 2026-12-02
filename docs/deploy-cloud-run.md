@@ -59,10 +59,18 @@ gcloud run services replace /tmp/selfheal-deploy.yaml --region=us-central1
 ```bash
 SELFHEAL_URL=$(gcloud run services describe selfheal-api \
   --region=us-central1 --format='value(status.url)')
-curl -fsS "$SELFHEAL_URL/healthz"
+curl -fsS "$SELFHEAL_URL/livez"
 curl -fsS "$SELFHEAL_URL/readyz"
 selfheal doctor --deploy-url "$SELFHEAL_URL"   # deploy-config check (T12)
 ```
+
+> **Note on `/healthz`:** Cloud Run's edge intercepts the literal path
+> `/healthz` on `*.run.app` URLs and returns its own 404 before the request
+> reaches the app — this is platform behavior, not an app bug (verified:
+> `/Healthz`, `/healthz.json`, and `/api/healthz` all reach the app normally).
+> Use `/livez` or `/readyz` for public uptime checks on Cloud Run;
+> `/healthz` still works for direct container access and non-GCP hosts.
+> `selfheal doctor --deploy-url` probes all three paths automatically.
 
 `/readyz` pings the ledger, billing, and installation stores — it fails until
 `SELFHEAL_DATABASE_URL` is reachable (Postgres on Neon/Supabase/RDS) or, when

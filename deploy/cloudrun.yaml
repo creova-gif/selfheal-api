@@ -10,10 +10,12 @@
 # bucket lands. maxScale stays at 1 by default; raise deliberately.
 #
 # Probe paths: liveness uses /livez, NOT /healthz. Cloud Run's edge
-# intercepts the exact path bound to a container probe — external requests
-# to a probe path get a Google-frontend 404 before reaching the app.
-# /healthz and /readyz stay public for uptime checks and `selfheal doctor
-# --deploy-url`.
+# intercepts the literal path /healthz on *.run.app URLs and returns its
+# own 404 before the request reaches the app (platform behavior — verified
+# empirically; /Healthz and /healthz.json pass through normally).
+# /healthz and /readyz stay in the app for direct-container checks,
+# non-GCP hosts, and `selfheal doctor --deploy-url` (which probes
+# /healthz -> /livez -> /readyz).
 #
 # Required Secret Manager secrets (names are placeholders — create per env):
 #   selfheal-state-secret      -> SELFHEAL_STATE_SECRET

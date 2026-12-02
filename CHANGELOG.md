@@ -7,14 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-02
+
+### Fixed
+
+- `selfheal doctor --deploy-url` now probes `/healthz` → `/livez` → `/readyz` and reports OK if any returns 200 — required because Cloud Run's edge 404s the literal `/healthz` path before it reaches the app.
+
 ## [0.4.1] - 2026-12-02
 
 ### Added
 
-- **`GET /livez` + `HEAD /livez`**: process-liveness endpoint for container probes. Cloud Run's edge intercepts the exact path bound to a container probe — external requests to it receive a Google-frontend 404 before reaching the app — so the liveness probe moves to `/livez` and `/healthz`/`/readyz` remain publicly reachable for uptime checks and `selfheal doctor --deploy-url`.
+- **`GET /livez` + `HEAD /livez`**: process-liveness endpoint, now the canonical public probe path.
 
 ### Fixed
 
+- **`/healthz` unreachable on Cloud Run**: Google Cloud Run's edge intercepts the literal path `/healthz` on `*.run.app` URLs and returns its own 404 before the request reaches the app (verified: `/Healthz`, `/healthz.json`, `/api/healthz` all pass through). Platform behavior, not fixable in-app — the container liveness probe moves to `/livez`, `/healthz`/`/readyz` remain for direct-container and non-GCP use, and `selfheal doctor --deploy-url` now probes `/healthz` → `/livez` → `/readyz` automatically.
 - `SERVER_VERSION` was hardcoded `"0.2.0"` — now resolves from package metadata (`datapi-selfheal` → `selfheal-api` → `selfheal_api.__version__` → `"unknown"`). Generated OpenAPI docs now stamp the real package version.
 
 ## [0.4.0] - 2026-12-02
