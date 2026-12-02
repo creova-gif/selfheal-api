@@ -9,6 +9,12 @@
 # remains in-memory, so plan RPM limits are per-instance until a shared
 # bucket lands. maxScale stays at 1 by default; raise deliberately.
 #
+# Probe paths: liveness uses /livez, NOT /healthz. Cloud Run's edge
+# intercepts the exact path bound to a container probe — external requests
+# to a probe path get a Google-frontend 404 before reaching the app.
+# /healthz and /readyz stay public for uptime checks and `selfheal doctor
+# --deploy-url`.
+#
 # Required Secret Manager secrets (names are placeholders — create per env):
 #   selfheal-state-secret      -> SELFHEAL_STATE_SECRET
 #   selfheal-jobs-token        -> SELFHEAL_JOBS_TOKEN
@@ -35,8 +41,9 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
-        # See header: scale-out is safe for schedulers (lease-elected);
-        # kept at 1 until shared rate limiting lands.
+        # Scale-out is safe for schedulers (lease-elected) and hosted-route
+        # rate limits (shared counters); kept at 1 because the per-tenant
+        # plan RPM limiter is still in-memory (see header).
         autoscaling.knative.dev/maxScale: "1"
     spec:
       containerConcurrency: 80
@@ -121,7 +128,7 @@ spec:
             failureThreshold: 3
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: 8080
             initialDelaySeconds: 10
             periodSeconds: 30

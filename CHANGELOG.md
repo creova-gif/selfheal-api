@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-02
+
+### Added
+
+- **`GET /livez` + `HEAD /livez`**: process-liveness endpoint for container probes. Cloud Run's edge intercepts the exact path bound to a container probe — external requests to it receive a Google-frontend 404 before reaching the app — so the liveness probe moves to `/livez` and `/healthz`/`/readyz` remain publicly reachable for uptime checks and `selfheal doctor --deploy-url`.
+
+### Fixed
+
+- `SERVER_VERSION` was hardcoded `"0.2.0"` — now resolves from package metadata (`datapi-selfheal` → `selfheal-api` → `selfheal_api.__version__` → `"unknown"`). Generated OpenAPI docs now stamp the real package version.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

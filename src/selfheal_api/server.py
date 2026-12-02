@@ -4,6 +4,7 @@ import argparse
 import csv
 import hmac
 import importlib
+import importlib.metadata
 import io
 import json
 import logging
@@ -59,7 +60,23 @@ from synthesizer.zod_emitter import synthesize_zod_preprocessor
 
 _logger = logging.getLogger("selfheal_api.server")
 
-SERVER_VERSION = "0.2.0"
+def _resolve_version() -> str:
+    for dist_name in ("datapi-selfheal", "selfheal-api"):
+        try:
+            return importlib.metadata.version(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    try:
+        mod = importlib.import_module("selfheal_api")
+        version = getattr(mod, "__version__", None)
+        if isinstance(version, str):
+            return version
+    except ImportError:
+        pass
+    return "unknown"
+
+
+SERVER_VERSION = _resolve_version()
 _ORG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
@@ -522,6 +539,13 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return
+        if path == "/livez":
+            self.send_response(HTTPStatus.OK.value)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Request-Id", self._get_request_id())
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            return
         if path == "/readyz":
             healthy = (
                 self.server.drift_ledger.ping()
@@ -551,6 +575,9 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 {"status": "ok", "version": SERVER_VERSION},
             )
             return
+        if path == "/livez":
+            self._send_json(HTTPStatus.OK, {"status": "alive"})
+            return
         if path == "/readyz":
             stores = {
                 "ledger": self.server.drift_ledger.ping(),
@@ -578,6 +605,7 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 },
                 "paths": {
                     "/healthz": {"get": {"summary": "Liveness probe"}},
+                    "/livez": {"get": {"summary": "Process liveness (container probe)"}},
                     "/readyz": {"get": {"summary": "Readiness probe across SQLite stores"}},
                     "/metrics": {"get": {"summary": "JSON or Prometheus metrics"}},
                     "/openapi.json": {"get": {"summary": "OpenAPI 3.1.0 specification"}},

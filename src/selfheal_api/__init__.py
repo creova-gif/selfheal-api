@@ -1,3 +1,5 @@
+__version__ = "0.4.1"
+
 from selfheal_api.billing import BillingStore
 from selfheal_api.github_app import InstallationRegistry
 from selfheal_api.ledger import DriftEventRecord, DriftLedger, OrgDriftSummary
@@ -48,8 +50,6 @@ from synthesizer import (
     synthesize_zod_preprocessor,
     verify_patch,
 )
-
-__version__ = "0.4.0"
 
 
 def healthcheck() -> str:

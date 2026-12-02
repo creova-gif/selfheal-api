@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from selfheal_api.cli import main
+from selfheal_api.cli import _package_version, main
 from synthesizer.patcher import PatchPlan, PatchResult, VerificationResult
 
 MODEL_CODE = """from __future__ import annotations
@@ -729,7 +729,7 @@ def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--version"])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
-    assert "selfheal 0.3.0" in captured.out
+    assert f"selfheal {_package_version()}" in captured.out
 
 
 def test_cli_init_creates_skips_and_overwrites(

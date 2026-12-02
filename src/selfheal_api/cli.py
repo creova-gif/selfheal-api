@@ -785,7 +785,7 @@ def _cmd_schema(args: argparse.Namespace) -> int:
         output = json.dumps(model_cls.model_json_schema(), indent=2) + "\n"
     elif args.format == "openapi":
         spec = emit_openapi_schema_patch(model_cls, empty_plan)
-        doc = emit_openapi_document([spec])
+        doc = emit_openapi_document([spec], version=_package_version())
         output = json.dumps(doc, indent=2) + "\n"
     else:
         output = synthesize_zod_preprocessor(empty_plan)
@@ -894,7 +894,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         openapi_path = Path(args.openapi)
         openapi_snapshot = _FileSnapshot.capture(openapi_path)
         spec = emit_openapi_schema_patch(model_cls, patch_result.plan)
-        doc = emit_openapi_document([spec])
+        doc = emit_openapi_document([spec], version=_package_version())
         _atomic_write(
             openapi_path, json.dumps(doc, indent=2) + "\n", mode=openapi_snapshot.mode
         )

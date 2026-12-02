@@ -26,6 +26,7 @@ from selfheal_api.notifier import (
     UrllibSlackNotifier,
 )
 from selfheal_api.server import (
+    SERVER_VERSION,
     SelfHealHTTPServer,
     ServerConfig,
     TenantConfig,
@@ -111,7 +112,7 @@ def test_healthz_returns_ok() -> None:
     with _running_server(config) as (_, base_url):
         status, _, data = _http_request(f"{base_url}/healthz")
         assert status == 200
-        assert data == {"status": "ok", "version": "0.2.0"}
+        assert data == {"status": "ok", "version": SERVER_VERSION}
 
 
 def test_valid_signed_drift_webhook_redacts_pii_and_emits_zod() -> None:
@@ -1173,6 +1174,15 @@ def test_head_healthz_and_readyz_probes() -> None:
         with urllib.request.urlopen(req_health, timeout=5.0) as resp:
             assert resp.status == 200
             assert resp.read() == b""
+
+        req_live = urllib.request.Request(f"{base_url}/livez", method="HEAD")
+        with urllib.request.urlopen(req_live, timeout=5.0) as resp:
+            assert resp.status == 200
+            assert resp.read() == b""
+
+        status, _, data = _http_request(f"{base_url}/livez")
+        assert status == 200
+        assert data == {"status": "alive"}
 
         req_ready = urllib.request.Request(f"{base_url}/readyz", method="HEAD")
         with urllib.request.urlopen(req_ready, timeout=5.0) as resp:
