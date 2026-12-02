@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class OrderEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra='ignore')
 
     id: str
     amount: int
