@@ -17,6 +17,7 @@ from selfheal_api.autoheal import (
 )
 from selfheal_api.billing import BillingStore
 from selfheal_api.github_app import (
+    GitHubAPIError,
     InstallationRecord,
     InstallationRegistry,
     MockGitHubAppClient,
@@ -57,6 +58,9 @@ class _FakeGitHubAuth:
     def __init__(self, files: dict[tuple[str, str, str, str], bytes]) -> None:
         self.files = files
         self.clients: list[MockGitHubAppClient] = []
+        self.blobs: list[bytes] = []
+        self.refs: list[tuple[str, str]] = []
+        self.updated_refs: list[tuple[str, str, bool]] = []
 
     def get_file(
         self,
@@ -89,6 +93,7 @@ class _FakeGitHubAuth:
     def create_blob(
         self, installation_id: int, owner: str, repo: str, content: bytes
     ) -> str:
+        self.blobs.append(content)
         return "blobsha"
 
     def create_tree(
@@ -113,6 +118,19 @@ class _FakeGitHubAuth:
         return "newcommitsha"
 
     def create_ref(self, installation_id: int, owner: str, repo: str, ref: str, sha: str) -> None:
+        self.refs.append((ref, sha))
+        return None
+
+    def update_ref(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        ref: str,
+        sha: str,
+        force: bool = False,
+    ) -> None:
+        self.updated_refs.append((ref, sha, force))
         return None
 
 
@@ -280,6 +298,45 @@ def test_runner_opens_pr_and_notifies() -> None:
     assert summary.prs_opened >= 1
     assert len(notifier.alerts) == 1
     assert notifier.alerts[0].pr_url == outcome.pr_url
+
+
+def test_runner_pushes_remediation_branch_before_pr() -> None:
+    stores = _stores()
+    auth = _auth_with_model()
+    runner = _runner(stores, auth)
+
+    outcome = runner.run(_job())
+
+    assert outcome.status == "pr_opened"
+    assert len(auth.refs) == 1
+    ref, sha = auth.refs[0]
+    assert sha == "newcommitsha"
+    assert len(auth.blobs) == 1
+    patched = auth.blobs[0].decode("utf-8")
+    assert patched != MODEL_SOURCE
+    prs = auth.clients[0].opened_prs
+    assert prs[0]["head"] == ref
+    assert prs[0]["draft"] is True
+
+
+def test_runner_github_error_returns_outcome_without_pr() -> None:
+    class _FailingAuth(_FakeGitHubAuth):
+        def create_blob(
+            self, installation_id: int, owner: str, repo: str, content: bytes
+        ) -> str:
+            raise GitHubAPIError("boom", status_code=500)
+
+    stores = _stores()
+    auth = _FailingAuth(
+        {("acme", "widgets", "models/order.py", "main"): MODEL_SOURCE.encode()}
+    )
+    runner = _runner(stores, auth)
+
+    outcome = runner.run(_job())
+
+    assert outcome.status == "github_error"
+    assert "boom" in outcome.detail
+    assert auth.clients == []
 
 
 def test_runner_deduplicates_same_fingerprint() -> None:

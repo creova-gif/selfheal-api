@@ -9,6 +9,10 @@
 # remains in-memory, so plan RPM limits are per-instance until a shared
 # bucket lands. maxScale stays at 1 by default; raise deliberately.
 #
+# CPU allocation: `run.googleapis.com/cpu-throttling: "false"` is REQUIRED —
+# the auto-heal worker, schedulers, and sandbox subprocess run in background
+# threads that starve under Cloud Run's default request-scoped CPU allocation.
+#
 # Probe paths: liveness uses /livez, NOT /healthz. Cloud Run's edge
 # intercepts the literal path /healthz on *.run.app URLs and returns its
 # own 404 before the request reaches the app (platform behavior — verified
@@ -43,6 +47,11 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
+        # CPU must be allocated outside request processing: the auto-heal
+        # worker, digest/spec-watch schedulers, and sandbox subprocess all
+        # run in background threads that starve under the default
+        # request-scoped CPU allocation (observed: sandbox timeout in prod).
+        run.googleapis.com/cpu-throttling: "false"
         # Scale-out is safe for schedulers (lease-elected) and hosted-route
         # rate limits (shared counters); kept at 1 because the per-tenant
         # plan RPM limiter is still in-memory (see header).
@@ -63,6 +72,10 @@ spec:
           env:
             - name: SELFHEAL_RETENTION_DAYS
               value: "30"
+            # Sandbox runs detect+synthesize+verify on 1 vCPU; 30s default
+            # is too tight for cold imports under CPU-always-allocated.
+            - name: SELFHEAL_SANDBOX_TIMEOUT
+              value: "120"
             - name: SELFHEAL_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -115,6 +128,13 @@ spec:
                 secretKeyRef:
                   name: stripe-webhook-secret
                   key: latest
+            # Non-secret Stripe Price IDs (dashboard → Product catalog).
+            # Replace placeholders at deploy time, e.g.:
+            #   sed -e 's/PRICE_ID_PRO/price_1abc.../' deploy/cloudrun.yaml
+            - name: STRIPE_PRICE_PRO
+              value: "price_REPLACE_ME"
+            - name: STRIPE_PRICE_TEAM
+              value: "price_REPLACE_ME"
             - name: ANTHROPIC_API_KEY
               valueFrom:
                 secretKeyRef:

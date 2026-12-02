@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-02
+
+### Fixed
+
+- **Auto-heal now actually pushes the remediation branch.** `HostedAutoHealRunner.run()` opened a PR against `selfheal/<model>-<fp>` but never created the branch or committed the patched source — every real run failed with GitHub 422. The runner now mirrors the `/jobs/revert` git-data flow (branch SHA → blob → tree → commit → ref, with force-update retry on 422) before opening the draft PR.
+- GitHub push/PR failures return a structured `github_error` outcome instead of crashing the worker thread.
+- Missing `patched_source` from the sandbox now escalates like other unverified patches.
+
+### Changed
+
+- `deploy/cloudrun.yaml`: added `run.googleapis.com/cpu-throttling: "false"` — required because the auto-heal worker, schedulers, and sandbox subprocess run in background threads that starve under Cloud Run's default request-scoped CPU allocation (observed in prod: `sandbox timed out after 30s`). Also raised `SELFHEAL_SANDBOX_TIMEOUT` to 120s for 1-vCPU headroom.
+
 ## [0.4.2] - 2026-12-02
 
 ### Fixed

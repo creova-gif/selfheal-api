@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from selfheal_api.billing import BillingStore
 from selfheal_api.github_app import (
+    GitHubAPIError,
     GitHubAppClient,
     InstallationRecord,
     InstallationRegistry,
@@ -74,6 +75,51 @@ class AutoHealGitHubAuth(Protocol):
     ) -> tuple[bytes, str] | None: ...
 
     def client_for_installation(self, installation_id: int) -> GitHubAppClient: ...
+
+    def get_branch_sha(
+        self, installation_id: int, owner: str, repo: str, branch: str
+    ) -> str: ...
+
+    def get_commit(
+        self, installation_id: int, owner: str, repo: str, commit_sha: str
+    ) -> dict[str, Any]: ...
+
+    def create_blob(
+        self, installation_id: int, owner: str, repo: str, content: bytes
+    ) -> str: ...
+
+    def create_tree(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        base_tree_sha: str,
+        entries: list[dict[str, Any]],
+    ) -> str: ...
+
+    def create_commit(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        message: str,
+        tree_sha: str,
+        parent_shas: list[str],
+    ) -> str: ...
+
+    def create_ref(
+        self, installation_id: int, owner: str, repo: str, ref: str, sha: str
+    ) -> None: ...
+
+    def update_ref(
+        self,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        ref: str,
+        sha: str,
+        force: bool = False,
+    ) -> None: ...
 
 
 def _split_owner_repo(repo: str, record: InstallationRecord) -> tuple[str, str]:
@@ -196,6 +242,71 @@ class HostedAutoHealRunner:
                 ),
             )
         return None
+
+    def _push_remediation_branch(
+        self,
+        binding: dict[str, Any],
+        owner: str,
+        repo_name: str,
+        model_path: str,
+        patched_source: str,
+        branch: str,
+        commit_message: str,
+    ) -> None:
+        """Push ``patched_source`` to ``refs/heads/<branch>`` via git-data API."""
+        installation_id = int(binding["installation_id"])
+        base_branch = str(binding["base_branch"])
+        base_sha = self.github_auth.get_branch_sha(
+            installation_id, owner, repo_name, base_branch
+        )
+        commit = self.github_auth.get_commit(
+            installation_id, owner, repo_name, base_sha
+        )
+        tree_obj = commit.get("tree") if isinstance(commit, dict) else None
+        base_tree_sha = (
+            str(tree_obj.get("sha"))
+            if isinstance(tree_obj, dict) and tree_obj.get("sha")
+            else ""
+        )
+        if not base_tree_sha:
+            raise GitHubAPIError("base commit missing tree.sha")
+        blob_sha = self.github_auth.create_blob(
+            installation_id, owner, repo_name, patched_source.encode("utf-8")
+        )
+        tree_sha = self.github_auth.create_tree(
+            installation_id,
+            owner,
+            repo_name,
+            base_tree_sha,
+            [
+                {
+                    "path": model_path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": blob_sha,
+                }
+            ],
+        )
+        commit_sha = self.github_auth.create_commit(
+            installation_id,
+            owner,
+            repo_name,
+            commit_message,
+            tree_sha,
+            [base_sha],
+        )
+        try:
+            self.github_auth.create_ref(
+                installation_id, owner, repo_name, branch, commit_sha
+            )
+        except GitHubAPIError as exc:
+            if exc.status_code != 422:
+                raise
+            # Branch already exists (retry of the same fingerprint) —
+            # force-update it to the freshly built commit.
+            self.github_auth.update_ref(
+                installation_id, owner, repo_name, branch, commit_sha, force=True
+            )
 
     def run(self, job: AutoHealJob) -> AutoHealOutcome:
         """Execute one auto-heal job end to end."""
@@ -365,10 +476,19 @@ class HostedAutoHealRunner:
         try:
             # EXP-18 gate 2: below confidence (unverified or no-op patch)
             # escalates to a human — notify + hold, no PR.
-            if not result.get("verify_passed") or not result.get("patch_applied"):
+            patched_source = str(result.get("patched_source") or "")
+            if (
+                not result.get("verify_passed")
+                or not result.get("patch_applied")
+                or not patched_source
+            ):
                 detail = str(
                     result.get("verify_error")
-                    or "patch did not modify the model"
+                    or (
+                        "patch produced no source"
+                        if not patched_source
+                        else "patch did not modify the model"
+                    )
                 )[:300]
                 self._escalate(
                     job,
@@ -384,23 +504,41 @@ class HostedAutoHealRunner:
                     detail=detail,
                 )
 
-            client = self.github_auth.client_for_installation(
-                binding["installation_id"]
-            )
             pr_title = (
                 f"fix(selfheal): remediate schema drift for {job.model_name}"
             )
             pr_head = f"selfheal/{job.model_name.lower()}-{fingerprint[:12]}"
             pr_body = _format_pr_body(job, fingerprint, issue_kinds, result)
-            pr_payload = client.open_pull_request(
-                owner=owner,
-                repo=repo_name,
-                title=pr_title,
-                head=pr_head,
-                base=binding["base_branch"],
-                body=pr_body,
-                draft=True,
-            )
+            try:
+                self._push_remediation_branch(
+                    binding, owner, repo_name, model_path, patched_source,
+                    pr_head, pr_title,
+                )
+                client = self.github_auth.client_for_installation(
+                    binding["installation_id"]
+                )
+                pr_payload = client.open_pull_request(
+                    owner=owner,
+                    repo=repo_name,
+                    title=pr_title,
+                    head=pr_head,
+                    base=binding["base_branch"],
+                    body=pr_body,
+                    draft=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - report provider failure
+                logger.warning(
+                    "autoheal github push/pr failed org=%s repo=%s model=%s: %s",
+                    job.org_id,
+                    job.repo,
+                    job.model_name,
+                    exc,
+                )
+                return AutoHealOutcome(
+                    status="github_error",
+                    fingerprint=fingerprint,
+                    detail=str(exc)[:300],
+                )
             raw_url = pr_payload.get("html_url")
             pr_url = (
                 str(raw_url) if isinstance(raw_url, str) and raw_url else None
@@ -476,6 +614,7 @@ class AutoHealWorker:
         "failed_verification",
         "rejected_installation",
         "rejected_quota",
+        "github_error",
     }
 
     def __init__(
