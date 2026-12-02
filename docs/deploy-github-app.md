@@ -18,7 +18,7 @@ settings). Fill in:
 | --- | --- |
 | GitHub App name | `Datapi SelfHeal` (slug becomes `datapi-selfheal` — must be unique) |
 | Homepage URL | `https://creova-gif.github.io/selfheal-api/` |
-| Callback URL (Setup URL) | `https://<host>/install/callback` |
+| Callback URL (Setup URL) | `https://<host>/install/callback` — **required**: without it, new installs land on GitHub's installation settings page and never reach `/install/callback`, so no `sit_*` token is issued. In manifest-flow terms this is `setup_url` (+ "Redirect on update"); `callback_urls` alone does NOT trigger the post-install redirect. |
 | Webhook → Active | ✅ |
 | Webhook URL | `https://<host>/webhooks/github` |
 | Webhook secret | generate: `openssl rand -hex 32` |
@@ -33,11 +33,18 @@ settings). Fill in:
 
 ### Subscribe to events
 
-- **Installation**
-- **Installation repositories**
+- **Installation** and **Installation repositories** are delivered
+  automatically — they are mandatory app events and CANNOT be listed in a
+  manifest's `default_events` (GitHub rejects the manifest with
+  "Default events unsupported"). Leave `default_events` empty.
 
 (`ping` is implicit.) Drift ingestion uses `/webhooks/drift`, not the App
 webhook.
+
+> **Manifest flow note:** apps created via the manifest handshake
+> (POST `github.com/settings/apps/new`) get a **server-generated** webhook
+> secret returned by `POST /app-manifests/{code}/conversions` — there is no
+> user-chosen secret field. Store that value, not a self-generated one.
 
 ### After creation — collect these
 

@@ -6,7 +6,8 @@
     "url": "https://<host>/webhooks/github",
     "active": true
   },
-  "redirect_url": "https://<host>/install/callback",
+  "setup_url": "https://<host>/install/callback",
+  "redirect_url": "https://creova-gif.github.io/selfheal-api/app-created.html",
   "callback_urls": [
     "https://<host>/install/callback"
   ],
@@ -16,8 +17,5 @@
     "pull_requests": "write",
     "metadata": "read"
   },
-  "default_events": [
-    "installation",
-    "installation_repositories"
-  ]
+  "default_events": []
 }
