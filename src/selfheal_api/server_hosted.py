@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import logging
 import re
@@ -26,7 +27,13 @@ if TYPE_CHECKING:
     from selfheal_api.server import SelfHealRequestHandler
 
 from selfheal_api.billing import StripeAPIError
-from selfheal_api.dashboard import ConsoleSnapshot, render_console_html
+from selfheal_api.dashboard import (
+    _DATA_PI_CSS,
+    _FONT_LINKS,
+    ConsoleSnapshot,
+    render_console_html,
+)
+from selfheal_api.github_app import GitHubAPIError
 from selfheal_api.metrics import compute_remediation_metrics
 from selfheal_api.specwatch import (
     MAX_WATCHED_SPECS_PER_ORG,
@@ -800,20 +807,140 @@ def _sign_state(handler: SelfHealRequestHandler, nonce: str, org_id: str) -> str
     return f"{nonce}.{mac}"
 
 
+def _wants_html(handler: SelfHealRequestHandler) -> bool:
+    return "text/html" in (handler.headers.get("Accept") or "")
+
+
+def _onboarding_page(title: str, body_html: str) -> str:
+    """Shared DataPI-styled shell for onboarding pages."""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)} — SelfHeal</title>
+{_FONT_LINKS}  <style>
+{_DATA_PI_CSS}
+  .ob-wrap {{ max-width: 560px; margin: 0 auto; padding: 3rem 1.25rem; }}
+  .ob-eyebrow {{
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }}
+  .ob-card {{
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    padding: 2rem;
+    margin-top: 1.25rem;
+  }}
+  .ob-steps {{ margin: 1.25rem 0; padding-left: 1.25rem; }}
+  .ob-steps li {{ margin: .5rem 0; }}
+  code {{
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: .85em;
+    background: var(--canvas);
+    padding: .15rem .4rem;
+    border-radius: 4px;
+  }}
+  .ob-form {{ display: flex; gap: .6rem; margin-top: 1rem; }}
+  .ob-form input {{
+    flex: 1;
+    padding: .6rem .8rem;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    font: inherit;
+    background: var(--paper);
+    color: var(--ink);
+  }}
+  .ob-form button, .btn {{
+    display: inline-block;
+    padding: .6rem 1.1rem;
+    border-radius: 8px;
+    border: 1px solid var(--ink);
+    background: var(--ink);
+    color: var(--paper);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+  }}
+  .btn.ghost {{ background: transparent; color: var(--ink); }}
+  .ob-token {{
+    word-break: break-all;
+    background: var(--canvas);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: .75rem 1rem;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: .85rem;
+    display: none;
+  }}
+  .ob-note {{ font-size: .85rem; color: var(--muted); }}
+</style></head><body>
+<div class="ob-wrap">
+  <div class="ob-eyebrow">SelfHeal · Onboarding</div>
+  <h1 class="page-title">{html.escape(title)}</h1>
+  <div class="ob-card">
+{body_html}
+  </div>
+</div>
+</body></html>"""
+
+
+def _onboarding_error(
+    handler: SelfHealRequestHandler, status: HTTPStatus, detail: str
+) -> None:
+    """Error response for browser-facing onboarding routes (HTML) or API (JSON)."""
+    if _wants_html(handler):
+        body = (
+            '<p style="margin-top:0">' + html.escape(detail) + "</p>"
+            '<p><a class="btn ghost" href="/start">Back to setup</a></p>'
+        )
+        _html(handler, status, _onboarding_page("Something went wrong", body))
+    else:
+        _json(handler, status, {"error": detail})
+
+
+def _handle_start(handler: SelfHealRequestHandler) -> None:
+    """GET /start — public onboarding entry point."""
+    if not _RATE_LIMITER.allow(f"start:{_client_ip(handler)}"):
+        _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
+        return
+    body = """
+<p style="margin-top:0">SelfHeal watches your APIs for schema drift and opens
+verified draft pull requests when upstream contracts change.</p>
+<ol class="ob-steps">
+  <li>Enter your <strong>GitHub organization or username</strong> — this becomes
+your SelfHeal org.</li>
+  <li>Install the SelfHeal GitHub App on the repositories you want monitored.</li>
+  <li>Run <code>selfheal connect</code> with the one-time token shown after
+install to get your org API key and console access.</li>
+</ol>
+<p class="ob-note">Requires <code>pip install datapi-selfheal</code> for the CLI.
+Free plan includes 30 requests/min and 10 model generations.</p>
+<form class="ob-form" method="get" action="/install/link">
+  <input name="org_id" required maxlength="128"
+    pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+    placeholder="github-org-or-username" autocomplete="off">
+  <button type="submit">Continue to GitHub</button>
+</form>"""
+    _html(handler, HTTPStatus.OK, _onboarding_page("Connect your GitHub org", body))
+
+
 def _handle_install_link(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
     org_vals = query.get("org_id")
     org_id = org_vals[0].strip() if org_vals else ""
     if not org_id or not _ORG_ID_RE.match(org_id):
-        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "missing or invalid org_id"})
-        return
-    if not handler._authorize_tenant_read(org_id):
-        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+        _onboarding_error(
+            handler, HTTPStatus.BAD_REQUEST, "missing or invalid org_id"
+        )
         return
     if not _hosted_configured(handler):
-        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        _onboarding_error(handler, HTTPStatus.SERVICE_UNAVAILABLE, "not_configured")
         return
     if not _RATE_LIMITER.allow(f"install-link:{org_id}:{_client_ip(handler)}"):
-        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
         return
     store: HostedStateStore = handler.server.hosted_store
     nonce = store.issue_state_nonce(org_id)
@@ -824,6 +951,9 @@ def _handle_install_link(handler: SelfHealRequestHandler, query: dict[str, list[
         f"https://github.com/apps/{urllib.parse.quote(slug, safe='')}"
         f"/installations/new?state={urllib.parse.quote(state, safe='')}"
     )
+    if _wants_html(handler):
+        _redirect(handler, install_url)
+        return
     _json(handler, HTTPStatus.OK, {"install_url": install_url})
 
 
@@ -831,35 +961,84 @@ def _handle_install_callback(
     handler: SelfHealRequestHandler, query: dict[str, list[str]]
 ) -> None:
     if not _RATE_LIMITER.allow(f"install-callback:{_client_ip(handler)}"):
-        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
         return
     if not _hosted_configured(handler):
-        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        _onboarding_error(handler, HTTPStatus.SERVICE_UNAVAILABLE, "not_configured")
         return
     state = (query.get("state") or [""])[0].strip()
     installation_raw = (query.get("installation_id") or [""])[0].strip()
     setup_action = (query.get("setup_action") or [""])[0].strip()
     if not state or "." not in state or not installation_raw.isdigit():
-        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "invalid callback parameters"})
+        _onboarding_error(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            "This install link is invalid or incomplete — start again from "
+            "/start.",
+        )
         return
     nonce, mac = state.rsplit(".", 1)
     store: HostedStateStore = handler.server.hosted_store
-    org_id = store.consume_state_nonce(nonce)
-    if org_id is None:
-        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "invalid or expired state"})
+    claimed_org = store.consume_state_nonce(nonce)
+    if claimed_org is None:
+        _onboarding_error(
+            handler,
+            HTTPStatus.BAD_REQUEST,
+            "This install link expired or was already used — start again "
+            "from /start.",
+        )
         return
-    expected = _sign_state(handler, nonce, org_id).rsplit(".", 1)[1]
+    expected = _sign_state(handler, nonce, claimed_org).rsplit(".", 1)[1]
     if not hmac.compare_digest(expected, mac):
-        _json(handler, HTTPStatus.BAD_REQUEST, {"error": "invalid state signature"})
+        _onboarding_error(
+            handler, HTTPStatus.BAD_REQUEST, "Invalid install state signature."
+        )
         return
     installation_id = int(installation_raw)
     if setup_action not in {"install", "update"}:
-        _json(
+        _onboarding_error(
             handler,
             HTTPStatus.BAD_REQUEST,
-            {"error": f"unsupported setup_action: {setup_action}"},
+            f"Unsupported setup_action: {setup_action}",
         )
         return
+
+    # Prove the claimed org_id is the GitHub account that installed the app.
+    # Without this check anyone could mint an install link for an arbitrary
+    # org_id and take over that tenant namespace.
+    auth = getattr(handler.server, "github_app_auth", None)
+    org_id = claimed_org
+    if auth is not None:
+        try:
+            account_login = auth.get_installation_account_login(installation_id)
+        except GitHubAPIError:
+            logger.warning(
+                "install callback: could not verify installation %s",
+                installation_id,
+            )
+            _onboarding_error(
+                handler,
+                HTTPStatus.BAD_GATEWAY,
+                "Could not verify the GitHub installation — please try again.",
+            )
+            return
+        if account_login.lower() != claimed_org.lower():
+            _onboarding_error(
+                handler,
+                HTTPStatus.FORBIDDEN,
+                f"org_id '{claimed_org}' does not match the GitHub account "
+                f"'{account_login}' that installed the app. Start again from "
+                "/start with your GitHub org or username.",
+            )
+            return
+        org_id = account_login
+    else:
+        logger.warning(
+            "install callback: github_app_auth not configured — skipping "
+            "org/account verification for org %s",
+            org_id,
+        )
+
     install_token = store.issue_install_token(org_id, installation_id)
     # Token travels in the URL fragment — never logged by servers/proxies.
     _redirect(handler, f"/install/done#token={urllib.parse.quote(install_token, safe='')}")
@@ -1599,40 +1778,47 @@ def _handle_org_settings_patch(
 
 
 def _handle_install_done(handler: SelfHealRequestHandler) -> None:
-    html = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>SelfHeal — install complete</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:640px;margin:4rem auto;padding:0 1rem;color:#1a1a1a}
-code{background:#f4f4f4;padding:.15rem .4rem;border-radius:4px}
-#token{word-break:break-all;background:#f4f4f4;padding:.75rem;border-radius:6px;display:none}
-button{padding:.5rem 1rem;cursor:pointer}
-</style></head><body>
-<h1>SelfHeal installed</h1>
-<p>Copy this one-time install token (valid 10 minutes), then run:</p>
-<p><code>selfheal connect --token &lt;token&gt;</code></p>
-<div id="token"></div>
-<button id="copy" type="button">Copy token</button>
-<p id="manual" hidden>Token: <code id="tokval"></code></p>
+    base = getattr(handler.server, "public_base_url", "") or ""
+    connect_cmd = (
+        f"selfheal connect --server {html.escape(base)} --token <token>"
+        if base
+        else "selfheal connect --token <token>"
+    )
+    body = f"""
+<p style="margin-top:0">The SelfHeal GitHub App is installed. Copy this
+one-time install token (valid 10 minutes), then run:</p>
+<p><code>{connect_cmd}</code></p>
+<p class="ob-note">The CLI exchanges the token for your org API key
+(<code>shk_*</code>), links this repo, and prints your console sign-in URL.</p>
+<div class="ob-token" id="token"></div>
+<p><button class="btn" id="copy" type="button">Copy token</button></p>
+<p class="ob-note" id="manual" hidden>Token: <code id="tokval"></code></p>
+<noscript><p class="ob-note" style="color:var(--danger)">JavaScript is
+disabled — the token is in this page's URL fragment. Copy everything after
+<code>#token=</code> from the address bar manually.</p></noscript>
 <script>
-(function(){
+(function(){{
   var m = /[#&]token=([^&]+)/.exec(location.hash + '&');
   var tok = m ? decodeURIComponent(m[1]) : '';
   var el = document.getElementById('token');
-  if (tok) { el.textContent = tok; el.style.display='block';
-    document.getElementById('copy').onclick = function(){
-      navigator.clipboard.writeText(tok).then(function(){
+  if (tok) {{ el.textContent = tok; el.style.display='block';
+    document.getElementById('copy').onclick = function(){{
+      navigator.clipboard.writeText(tok).then(function(){{
         document.getElementById('copy').textContent='Copied';
-      });
-    };
-  } else {
+      }});
+    }};
+  }} else {{
     document.getElementById('manual').hidden = false;
     document.getElementById('copy').hidden = true;
-  }
-})();
-</script>
-</body></html>"""
-    _html(handler, HTTPStatus.OK, html, allow_inline_script=True)
+  }}
+}})();
+</script>"""
+    _html(
+        handler,
+        HTTPStatus.OK,
+        _onboarding_page("Install complete", body),
+        allow_inline_script=True,
+    )
 
 
 def _handle_connect_specs_list(handler: SelfHealRequestHandler) -> None:
@@ -1790,6 +1976,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
     query = urllib.parse.parse_qs(parsed.query)
     method = handler.command
 
+    if method == "GET" and path == "/start":
+        _handle_start(handler)
+        return True
     if method == "GET" and path == "/install/link":
         _handle_install_link(handler, query)
         return True

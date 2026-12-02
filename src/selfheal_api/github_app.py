@@ -860,6 +860,27 @@ class GitHubAppAuth:
             method, path, bearer=token.token, body=body, params=params
         )
 
+    def get_installation_account_login(self, installation_id: int) -> str:
+        """Return the canonical GitHub login (user or org) for an installation.
+
+        Uses the app JWT against ``GET /app/installations/{id}`` — the
+        authoritative binding between an installation and the GitHub
+        account that owns it. Used during onboarding to prove the claimed
+        ``org_id`` matches the account that actually installed the app.
+        """
+        payload = self._request(
+            "GET",
+            f"/app/installations/{installation_id}",
+            bearer=self.app_jwt(),
+        )
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("installation response was not a JSON object")
+        account = payload.get("account")
+        login = account.get("login") if isinstance(account, dict) else None
+        if not isinstance(login, str) or not login.strip():
+            raise GitHubAPIError("installation response missing account.login")
+        return login.strip()
+
     # --- git-data / contents helpers ---
 
     def get_branch_sha(

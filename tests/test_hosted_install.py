@@ -7,8 +7,9 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
+from selfheal_api.github_app import GitHubAPIError, GitHubAppAuth
 from selfheal_api.server import SelfHealHTTPServer, ServerConfig, create_server
 from selfheal_api.server_hosted import HostedStateStore
 
@@ -71,20 +72,42 @@ def test_install_link_requires_valid_org() -> None:
             assert status == 400, bad
 
 
-def test_install_link_requires_auth_when_secret_set() -> None:
+def test_install_link_is_public_self_serve() -> None:
+    """Install links are minted without auth — GitHub verification at
+    callback is the real gate (org_id must match the installing account)."""
     config = ServerConfig(api_secret="topsecret")
     with _running_server(config) as (server, base):
         _configure_hosted(server)
-        status, _ = _get_json(f"{base}/install/link?org_id=acme")
-        assert status == 401
-        status, payload = _get_json(
-            f"{base}/install/link?org_id=acme",
-            headers={"Authorization": "Bearer topsecret"},
-        )
+        status, payload = _get_json(f"{base}/install/link?org_id=acme")
         assert status == 200
         assert payload["install_url"].startswith(
             "https://github.com/apps/selfheal-test/installations/new?state="
         )
+
+
+def test_install_link_browser_redirects_to_github() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, headers, _ = _get(
+            f"{base}/install/link?org_id=acme",
+            headers={"Accept": "text/html,application/xhtml+xml"},
+        )
+        assert status == 302
+        assert headers["Location"].startswith(
+            "https://github.com/apps/selfheal-test/installations/new?state="
+        )
+
+
+def test_start_page_renders_onboarding_form() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (_, base):
+        status, _, body = _get(f"{base}/start")
+        assert status == 200
+        text = body.decode("utf-8")
+        assert 'action="/install/link"' in text
+        assert 'name="org_id"' in text
+        assert "GitHub" in text
 
 
 def test_install_link_returns_signed_state_url() -> None:
@@ -161,7 +184,7 @@ def test_install_callback_state_is_single_use() -> None:
         # replay -> nonce already consumed
         status, payload = _get_json(cb)
         assert status == 400
-        assert payload["error"] == "invalid or expired state"
+        assert "expired or was already used" in payload["error"]
 
 
 def test_install_callback_tampered_signature() -> None:
@@ -221,3 +244,87 @@ def test_hosted_store_expiry_and_persistence(tmp_path: Any) -> None:
     tok2 = store2.issue_install_token("acme", 100)
     assert store2.consume_install_token(tok2) == ("acme", 100)
     store2.close()
+
+
+class _FakeGitHubAuth:
+    """Stub for GitHubAppAuth.get_installation_account_login."""
+
+    def __init__(self, login: str | None = None, error: Exception | None = None) -> None:
+        self._login = login
+        self._error = error
+        self.calls: list[int] = []
+
+    def get_installation_account_login(self, installation_id: int) -> str:
+        self.calls.append(installation_id)
+        if self._error is not None:
+            raise self._error
+        assert self._login is not None
+        return self._login
+
+
+def _callback_url(base: str, org_id: str, installation_id: int = 555) -> str:
+    _, link = _get_json(f"{base}/install/link?org_id={org_id}")
+    state = urllib.parse.parse_qs(
+        urllib.parse.urlparse(link["install_url"]).query
+    )["state"][0]
+    return (
+        f"{base}/install/callback?installation_id={installation_id}"
+        f"&setup_action=install&state={urllib.parse.quote(state, safe='')}"
+    )
+
+
+def test_install_callback_verifies_org_matches_github_account() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        auth = _FakeGitHubAuth("acme")
+        server.github_app_auth = cast(GitHubAppAuth, auth)
+
+        status, headers, _ = _get(_callback_url(base, "acme"))
+        assert status == 302
+        assert auth.calls == [555]
+        location = headers["Location"]
+        token = urllib.parse.unquote(location.split("#token=", 1)[1])
+        # canonical org_id comes from GitHub's account.login
+        assert server.hosted_store.consume_install_token(token) == ("acme", 555)
+
+
+def test_install_callback_rejects_org_spoofing() -> None:
+    """Claiming someone else's org_id fails: the installing GitHub account
+    must match the claimed org."""
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        server.github_app_auth = cast(GitHubAppAuth, _FakeGitHubAuth("eviluser"))
+
+        status, _, body = _get(_callback_url(base, "acme-corp"))
+        assert status == 403
+        assert b"does not match the GitHub account" in body
+        # no install token was minted for the victim org
+        assert server.hosted_store.list_repo_bindings("acme-corp") == []
+
+
+def test_install_callback_org_match_is_case_insensitive() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        # GitHub returns canonical casing; typed org_id may differ
+        server.github_app_auth = cast(GitHubAppAuth, _FakeGitHubAuth("Acme-Corp"))
+
+        status, headers, _ = _get(_callback_url(base, "acme-corp"))
+        assert status == 302
+        token = urllib.parse.unquote(headers["Location"].split("#token=", 1)[1])
+        # canonical login casing is used downstream
+        assert server.hosted_store.consume_install_token(token) == ("Acme-Corp", 555)
+
+
+def test_install_callback_github_api_failure_is_retryable() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        server.github_app_auth = cast(
+            GitHubAppAuth,
+            _FakeGitHubAuth(error=GitHubAPIError("boom", status_code=500)),
+        )
+        status, _, _ = _get(_callback_url(base, "acme"))
+        assert status == 502

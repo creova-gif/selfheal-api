@@ -62,12 +62,19 @@ Reference manifest for the required shape: `deploy/github-app-manifest.json`.
 
 ### Smoke test
 
-1. `GET https://<host>/install/link?org_id=<your-org>` with an `shk_*` key →
-   returns `install_url` → open it, install the app on a test repo.
+1. Open `https://<host>/start` → enter your GitHub org/username → continue to
+   GitHub → install the app on a test repo. (The `org_id` **must equal the
+   GitHub account login** that installs the app — the callback verifies this
+   via `GET /app/installations/{id}` using the App JWT, so
+   `SELFHEAL_GITHUB_APP_ID` + `SELFHEAL_GITHUB_APP_PRIVATE_KEY` are required
+   for onboarding; without them verification is skipped and org namespaces
+   are spoofable — do not run production without them.)
 2. GitHub fires `installation.created` → check `GET /webhooks/github` got a
    `ping` (App settings → Advanced → Recent Deliveries).
-3. `selfheal connect` → exchange → bind the repo; drift events then flow to
-   `/console`.
+3. `/install/done` shows a one-time `sit_*` token →
+   `selfheal connect --server https://<host> --token <sit_*>` → exchange →
+   `shk_*` key + console URL; bind the repo via `POST /connect/bind`; drift
+   events then flow to `/console`.
 
 ---
 

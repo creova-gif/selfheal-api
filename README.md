@@ -95,8 +95,8 @@ selfheal schema --model path/to/models.py:Invoice --format openapi --out openapi
 # Replay a JSONL corpus against a Pydantic model
 selfheal replay --model path/to/models.py:Invoice --corpus samples.jsonl
 
-# Hosted onboarding: exchange a GitHub App install token for an org API key
-selfheal connect --install-token "$INSTALL_TOKEN" --repo owner/repo
+# Hosted onboarding: exchange a one-time install token (sit_*) for an org API key
+selfheal connect --server https://<your-host> --token "$INSTALL_TOKEN"
 
 # Generate Pydantic (or Zod) models from captured payload samples
 selfheal models init --samples samples/*.json --format pydantic --out models.py
@@ -118,6 +118,22 @@ Useful `heal` flags:
 - `--llm-fallback`: enable zero-PII `AnthropicSchemaMappingProvider` for opaque field renames.
 - `--pytest-args "..."`: pass extra arguments to the `pytest` verification gate.
 - `--branch <name>`: override the auto-generated `selfheal/<model>-<fingerprint>` branch name.
+
+### Hosted onboarding (self-serve)
+
+The hosted control plane turns the GitHub App install into your org account —
+your **org ID is your GitHub organization or username**, verified against
+GitHub at install time so namespaces can't be spoofed:
+
+1. Open `https://<host>/start` (or `GET /install/link?org_id=<github-login>`)
+   and enter your GitHub org/username.
+2. Install the SelfHeal GitHub App on the repos you want monitored.
+3. GitHub redirects to `/install/done` with a one-time `sit_*` token (10 min).
+4. `pip install datapi-selfheal` then
+   `selfheal connect --server https://<host> --token <sit_*>` — exchanges the
+   token for an `shk_*` org API key, verifies it, and prints your console URL.
+5. Open the console (`/console?key=<shk_*>` signs you in once), bind repos via
+   `POST /connect/bind`, and upgrade any time from the console billing panel.
 
 ### Runtime Guard (`@selfheal_guard`)
 
@@ -202,7 +218,9 @@ Endpoints:
 - `GET /billing/upgrade?plan=pro|team` and `GET /billing/manage`: browser redirects into Stripe Checkout / Billing Portal (console-session or bearer auth). `POST /billing/checkout-session` & `POST /billing/portal-session` remain the JSON API equivalents.
 - `GET /api/v1/events` (`?limit=...&offset=...&model=...`), `GET /api/v1/events/export` (`?format=csv|jsonl`), and `GET /api/v1/summary`: SQLite WAL zero-PII drift event ledger and audit export APIs.
 - `POST /jobs/digest`, `POST /jobs/spec-watch`, `POST /jobs/revert`: jobs-token-guarded schedulers and the auto-heal revert path.
-- `POST /orgs/<id>/install`, `POST /orgs/<id>/connect`, `POST /orgs/<id>/billing/*`: GitHub App install flow, repo binding + API keys, and Stripe checkout/portal.
+- `GET /start`: public self-serve onboarding page — enter your GitHub org/username and continue to App installation.
+- `GET /install/link?org_id=<github-login>`: mints a signed GitHub App install URL (JSON for API clients, 302 redirect for browsers). `GET /install/callback` verifies the installing GitHub account matches `org_id` before issuing a single-use install token; `GET /install/done` displays the token for `selfheal connect`.
+- `POST /connect/exchange|verify|rotate|bind`, `GET /connect/specs`, `DELETE /connect/keys/<id>`: org API keys (`shk_*`, SHA-256 hashed at rest), repo↔installation binding, and watched-spec registration — all bearer-authenticated.
 
 ## Configuration
 
