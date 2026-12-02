@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
+
+from selfheal_api.db import Database
 
 
 class DriftEventRecord(BaseModel):
@@ -43,19 +44,15 @@ class DriftLedger:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         resolved_path = str(db_path)
-        if resolved_path != ":memory:" and not resolved_path.startswith("file:"):
-            Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
         self._closed = False
-        self._conn = sqlite3.connect(resolved_path, check_same_thread=False)
+        self._db = Database(resolved_path)
         self._initialize_schema()
 
     def _initialize_schema(self) -> None:
         with self._lock:
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS drift_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,13 +67,13 @@ class DriftLedger:
                 )
                 """
             )
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_drift_events_org_created
                 ON drift_events (org_id, created_at DESC)
                 """
             )
-            self._conn.commit()
+            self._db.commit()
 
     def record_event(
         self,
@@ -97,7 +94,7 @@ class DriftLedger:
         with self._lock:
             if self._closed:
                 raise RuntimeError("DriftLedger is closed")
-            cursor = self._conn.execute(
+            cursor = self._db.execute(
                 """
                 INSERT INTO drift_events (
                     org_id,
@@ -122,7 +119,7 @@ class DriftLedger:
                     created,
                 ),
             )
-            self._conn.commit()
+            self._db.commit()
             event_id = cursor.lastrowid
 
         return DriftEventRecord(
@@ -188,7 +185,7 @@ class DriftLedger:
         with self._lock:
             if self._closed:
                 raise RuntimeError("DriftLedger is closed")
-            rows = self._conn.execute(query, params).fetchall()
+            rows = self._db.execute(query, params).fetchall()
 
         return [
             DriftEventRecord(
@@ -210,7 +207,7 @@ class DriftLedger:
         with self._lock:
             if self._closed:
                 raise RuntimeError("DriftLedger is closed")
-            agg_row = self._conn.execute(
+            agg_row = self._db.execute(
                 """
                 SELECT
                     COUNT(*),
@@ -223,7 +220,7 @@ class DriftLedger:
                 (org_id,),
             ).fetchone()
 
-            model_rows = self._conn.execute(
+            model_rows = self._db.execute(
                 """
                 SELECT model_name, COUNT(*) AS event_count
                 FROM drift_events
@@ -253,8 +250,8 @@ class DriftLedger:
             if self._closed:
                 return False
             try:
-                self._conn.execute("SELECT 1").fetchone()
-            except sqlite3.Error:
+                self._db.execute("SELECT 1").fetchone()
+            except self._db.error_exc:
                 return False
         return True
 
@@ -263,7 +260,7 @@ class DriftLedger:
         with self._lock:
             if self._closed:
                 raise RuntimeError("DriftLedger is closed")
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT
                     COUNT(*),
@@ -290,16 +287,16 @@ class DriftLedger:
         with self._lock:
             if self._closed:
                 raise RuntimeError("DriftLedger is closed")
-            cursor = self._conn.execute(
+            cursor = self._db.execute(
                 "DELETE FROM drift_events WHERE created_at < ?",
                 (cutoff,),
             )
-            self._conn.commit()
+            self._db.commit()
             return int(cursor.rowcount)
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
         with self._lock:
             if not self._closed:
-                self._conn.close()
+                self._db.close()
                 self._closed = True

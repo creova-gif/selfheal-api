@@ -14,7 +14,6 @@ import json
 import logging
 import re
 import secrets
-import sqlite3
 import threading
 import time
 import urllib.parse
@@ -33,6 +32,7 @@ from selfheal_api.dashboard import (
     ConsoleSnapshot,
     render_console_html,
 )
+from selfheal_api.db import Database
 from selfheal_api.github_app import GitHubAPIError
 from selfheal_api.metrics import compute_remediation_metrics
 from selfheal_api.specwatch import (
@@ -56,13 +56,9 @@ class HostedStateStore:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         resolved = str(db_path)
-        if resolved != ":memory:" and not resolved.startswith("file:"):
-            Path(resolved).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(resolved, check_same_thread=False)
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.executescript(
+        self._db = Database(resolved)
+        self._db.executescript(
             """
             CREATE TABLE IF NOT EXISTS state_nonces (
                 nonce TEXT PRIMARY KEY,
@@ -142,7 +138,7 @@ class HostedStateStore:
                 ON spec_events(org_id, event_id DESC);
             """
         )
-        self._conn.commit()
+        self._db.commit()
 
     @staticmethod
     def _hash(value: str) -> str:
@@ -153,29 +149,29 @@ class HostedStateStore:
         nonce = secrets.token_urlsafe(24)
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "INSERT INTO state_nonces (nonce, org_id, expires_at, created_at)"
                 " VALUES (?, ?, ?, ?)",
                 (nonce, org_id, now + ttl, now),
             )
-            self._conn.commit()
+            self._db.commit()
         return nonce
 
     def consume_state_nonce(self, nonce: str) -> str | None:
         """Atomically consume a nonce, returning its org_id or None."""
         now = time.time()
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT org_id, expires_at FROM state_nonces WHERE nonce = ?",
                 (nonce,),
             ).fetchone()
             if row is None:
                 return None
             org_id, expires_at = str(row[0]), float(row[1])
-            self._conn.execute(
+            self._db.execute(
                 "DELETE FROM state_nonces WHERE nonce = ?", (nonce,)
             )
-            self._conn.commit()
+            self._db.commit()
         if expires_at <= now:
             return None
         return org_id
@@ -190,13 +186,13 @@ class HostedStateStore:
         raw = "sit_" + secrets.token_urlsafe(32)
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "INSERT INTO install_tokens"
                 " (token_hash, org_id, installation_id, expires_at, used_at, created_at)"
                 " VALUES (?, ?, ?, ?, NULL, ?)",
                 (self._hash(raw), org_id, installation_id, now + ttl, now),
             )
-            self._conn.commit()
+            self._db.commit()
         return raw
 
     def consume_install_token(self, raw: str) -> tuple[str, int] | None:
@@ -204,7 +200,7 @@ class HostedStateStore:
         now = time.time()
         token_hash = self._hash(raw)
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT org_id, installation_id, expires_at FROM install_tokens"
                 " WHERE token_hash = ? AND used_at IS NULL",
                 (token_hash,),
@@ -217,12 +213,12 @@ class HostedStateStore:
                 float(row[2]),
             )
             # Atomic claim: only one concurrent consumer wins.
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 "UPDATE install_tokens SET used_at = ?"
                 " WHERE token_hash = ? AND used_at IS NULL",
                 (now, token_hash),
             )
-            self._conn.commit()
+            self._db.commit()
         if cur.rowcount != 1 or expires_at <= now:
             return None
         return org_id, installation_id
@@ -230,7 +226,7 @@ class HostedStateStore:
     def org_owns_installation(self, org_id: str, installation_id: int) -> bool:
         """True if the org has ever been issued an install token for this installation."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT 1 FROM install_tokens WHERE org_id = ? AND installation_id = ?"
                 " LIMIT 1",
                 (org_id, installation_id),
@@ -243,12 +239,12 @@ class HostedStateStore:
         raw = "shk_" + secrets.token_hex(16)
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "INSERT INTO api_keys (key_id, key_hash, org_id, created_at, revoked_at)"
                 " VALUES (?, ?, ?, ?, NULL)",
                 (key_id, self._hash(raw), org_id, now),
             )
-            self._conn.commit()
+            self._db.commit()
         return key_id, raw
 
     def lookup_api_key(self, raw: str) -> str | None:
@@ -256,7 +252,7 @@ class HostedStateStore:
         if not raw.startswith("shk_"):
             return None
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT org_id FROM api_keys"
                 " WHERE key_hash = ? AND revoked_at IS NULL",
                 (self._hash(raw),),
@@ -267,24 +263,24 @@ class HostedStateStore:
         """Revoke a key owned by ``org_id``. Returns True if a row was revoked."""
         now = time.time()
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 "UPDATE api_keys SET revoked_at = ?"
                 " WHERE key_id = ? AND org_id = ? AND revoked_at IS NULL",
                 (now, key_id, org_id),
             )
-            self._conn.commit()
+            self._db.commit()
         return cur.rowcount == 1
 
     def revoke_key_by_hash(self, raw: str) -> bool:
         """Revoke the key matching ``raw`` (used by rotate)."""
         now = time.time()
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 "UPDATE api_keys SET revoked_at = ?"
                 " WHERE key_hash = ? AND revoked_at IS NULL",
                 (now, self._hash(raw)),
             )
-            self._conn.commit()
+            self._db.commit()
         return cur.rowcount == 1
 
     def upsert_repo_binding(
@@ -297,7 +293,7 @@ class HostedStateStore:
     ) -> None:
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "INSERT INTO repo_bindings"
                 " (org_id, repo, installation_id, base_branch, models_map_json, updated_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)"
@@ -315,13 +311,13 @@ class HostedStateStore:
                     now,
                 ),
             )
-            self._conn.commit()
+            self._db.commit()
 
     def get_repo_binding(
         self, org_id: str, repo: str
     ) -> dict[str, Any] | None:
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT installation_id, base_branch, models_map_json, updated_at"
                 " FROM repo_bindings WHERE org_id = ? AND repo = ?",
                 (org_id, repo),
@@ -337,7 +333,7 @@ class HostedStateStore:
 
     def list_repo_bindings(self, org_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._db.execute(
                 "SELECT repo, installation_id, base_branch, models_map_json, updated_at"
                 " FROM repo_bindings WHERE org_id = ? ORDER BY repo",
                 (org_id,),
@@ -368,7 +364,7 @@ class HostedStateStore:
         """Persist an auto-heal run for revert provenance; returns run_id."""
         now = time.time()
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 "INSERT INTO autoheal_runs"
                 " (org_id, repo, model_name, model_path, fingerprint,"
                 "  original_source, status, pr_url, created_at)"
@@ -385,13 +381,13 @@ class HostedStateStore:
                     now,
                 ),
             )
-            self._conn.commit()
+            self._db.commit()
             return int(cur.lastrowid or 0)
 
     def list_repair_runs(self, org_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """Recent auto-heal runs for the console, newest first."""
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._db.execute(
                 "SELECT run_id, repo, model_name, model_path, fingerprint,"
                 " status, pr_url, created_at"
                 " FROM autoheal_runs WHERE org_id = ?"
@@ -415,7 +411,7 @@ class HostedStateStore:
     def list_all_repair_runs(self, limit: int = 1000) -> list[dict[str, Any]]:
         """Recent auto-heal runs across all orgs (metrics rollup)."""
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._db.execute(
                 "SELECT org_id, repo, model_name, model_path, fingerprint,"
                 " status, pr_url, created_at"
                 " FROM autoheal_runs ORDER BY run_id DESC LIMIT ?",
@@ -440,7 +436,7 @@ class HostedStateStore:
     ) -> dict[str, Any] | None:
         """Most recent ``pr_opened`` auto-heal run for revert lookups."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT run_id, model_path, fingerprint, original_source, pr_url"
                 " FROM autoheal_runs"
                 " WHERE org_id = ? AND repo = ? AND model_name = ?"
@@ -461,7 +457,7 @@ class HostedStateStore:
     def upsert_watched_spec(self, org_id: str, repo: str, spec_url: str) -> None:
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "INSERT INTO watched_specs"
                 " (org_id, repo, spec_url, etag, last_seen_version,"
                 "  last_seen_hash, updated_at)"
@@ -470,11 +466,11 @@ class HostedStateStore:
                 " updated_at = excluded.updated_at",
                 (org_id, repo, spec_url, now),
             )
-            self._conn.commit()
+            self._db.commit()
 
     def count_watched_specs(self, org_id: str) -> int:
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT COUNT(*) FROM watched_specs WHERE org_id = ?",
                 (org_id,),
             ).fetchone()
@@ -491,7 +487,7 @@ class HostedStateStore:
             params.append(org_id)
         query += " ORDER BY org_id, repo, spec_url"
         with self._lock:
-            rows = self._conn.execute(query, params).fetchall()
+            rows = self._db.execute(query, params).fetchall()
         return [
             {
                 "org_id": str(r[0]),
@@ -516,24 +512,24 @@ class HostedStateStore:
         content_hash: str,
     ) -> None:
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE watched_specs SET etag = ?, last_seen_version = ?,"
                 " last_seen_hash = ?, updated_at = ?"
                 " WHERE org_id = ? AND repo = ? AND spec_url = ?",
                 (etag, version, content_hash, time.time(), org_id, repo, spec_url),
             )
-            self._conn.commit()
+            self._db.commit()
 
     def update_watched_spec_etag(
         self, org_id: str, repo: str, spec_url: str, etag: str
     ) -> None:
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE watched_specs SET etag = ?, updated_at = ?"
                 " WHERE org_id = ? AND repo = ? AND spec_url = ?",
                 (etag, time.time(), org_id, repo, spec_url),
             )
-            self._conn.commit()
+            self._db.commit()
 
     def record_spec_event(
         self,
@@ -547,7 +543,7 @@ class HostedStateStore:
         new_hash: str,
     ) -> int:
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 "INSERT INTO spec_events"
                 " (org_id, repo, spec_url, old_version, new_version,"
                 "  old_hash, new_hash, detected_at)"
@@ -563,7 +559,7 @@ class HostedStateStore:
                     time.time(),
                 ),
             )
-            self._conn.commit()
+            self._db.commit()
             return int(cur.lastrowid or 0)
 
     def list_spec_events(
@@ -580,7 +576,7 @@ class HostedStateStore:
         query += " ORDER BY event_id DESC LIMIT ?"
         params.append(limit)
         with self._lock:
-            rows = self._conn.execute(query, params).fetchall()
+            rows = self._db.execute(query, params).fetchall()
         return [
             {
                 "event_id": int(r[0]),
@@ -598,28 +594,35 @@ class HostedStateStore:
         """Claim an idempotency key; False if already claimed within TTL."""
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "DELETE FROM idempotency_keys WHERE created_at < ?", (now - ttl,)
             )
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO idempotency_keys (key, response_json, created_at)"
-                " VALUES (?, NULL, ?)",
-                (key, now),
-            )
-            self._conn.commit()
+            if self._db.dialect == "postgres":
+                idem_sql = (
+                    "INSERT INTO idempotency_keys"
+                    " (key, response_json, created_at) VALUES (?, NULL, ?)"
+                    " ON CONFLICT DO NOTHING"
+                )
+            else:
+                idem_sql = (
+                    "INSERT OR IGNORE INTO idempotency_keys"
+                    " (key, response_json, created_at) VALUES (?, NULL, ?)"
+                )
+            cur = self._db.execute(idem_sql, (key, now))
+            self._db.commit()
         return cur.rowcount == 1
 
     def finish_idempotency(self, key: str, response: dict[str, Any]) -> None:
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE idempotency_keys SET response_json = ? WHERE key = ?",
                 (json.dumps(response), key),
             )
-            self._conn.commit()
+            self._db.commit()
 
     def get_idempotency(self, key: str) -> dict[str, Any] | None:
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT response_json FROM idempotency_keys WHERE key = ?",
                 (key,),
             ).fetchone()
@@ -634,14 +637,14 @@ class HostedStateStore:
     def ping(self) -> bool:
         try:
             with self._lock:
-                self._conn.execute("SELECT 1").fetchone()
-        except sqlite3.Error:
+                self._db.execute("SELECT 1").fetchone()
+        except self._db.error_exc:
             return False
         return True
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            self._db.close()
 
 
 class _PerKeyRateLimiter:

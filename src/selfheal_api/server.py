@@ -116,6 +116,7 @@ class ServerConfig(BaseModel):
     include_zod_adapter: bool = True
     max_body_bytes: int = Field(default=1_048_576, ge=1024)
     db_path: str = ":memory:"
+    database_url: str = ""
     retention_days: int = Field(default=0, ge=0)
     model_specs: list[str] = Field(default_factory=list)
     slack_webhook_url: str = ""
@@ -1189,12 +1190,13 @@ def create_server(
         notifier if notifier is not None else _build_notifier_from_config(resolved_config)
     )
     registry = TenantRegistry(resolved_config)
-    ledger = DriftLedger(db_path=resolved_config.db_path)
+    db_target = resolved_config.database_url or resolved_config.db_path
+    ledger = DriftLedger(db_path=db_target)
     if resolved_config.retention_days > 0:
         ledger.prune_older_than(resolved_config.retention_days * 86400.0)
-    billing_store = BillingStore(db_path=resolved_config.db_path)
-    installation_registry = InstallationRegistry(db_path=resolved_config.db_path)
-    hosted_store = HostedStateStore(db_path=resolved_config.db_path)
+    billing_store = BillingStore(db_path=db_target)
+    installation_registry = InstallationRegistry(db_path=db_target)
+    hosted_store = HostedStateStore(db_path=db_target)
     github_app_slug = os.environ.get("SELFHEAL_GITHUB_APP_SLUG", "").strip() or None
     state_secret = os.environ.get("SELFHEAL_STATE_SECRET", "")
     github_app_id = os.environ.get("SELFHEAL_GITHUB_APP_ID", "").strip()
@@ -1357,6 +1359,7 @@ def _load_config_from_env_and_file(config_path: str | None) -> ServerConfig:
     rpm_env = int(os.environ.get("SELFHEAL_MAX_RPM", "60"))
     llm_cap_env = int(os.environ.get("SELFHEAL_MAX_LLM_CALLS", "20"))
     db_path_env = os.environ.get("SELFHEAL_DB_PATH", "").strip() or ":memory:"
+    database_url_env = os.environ.get("SELFHEAL_DATABASE_URL", "").strip()
     retention_env = int(os.environ.get("SELFHEAL_RETENTION_DAYS", "0"))
     models_env = _parse_model_specs(os.environ.get("SELFHEAL_MODELS", ""))
     slack_url_env = os.environ.get("SELFHEAL_SLACK_WEBHOOK_URL", "").strip()
@@ -1371,6 +1374,7 @@ def _load_config_from_env_and_file(config_path: str | None) -> ServerConfig:
         "max_requests_per_minute": rpm_env,
         "max_llm_calls_per_tenant": llm_cap_env,
         "db_path": db_path_env,
+        "database_url": database_url_env,
         "retention_days": retention_env,
         "model_specs": models_env,
         "slack_webhook_url": slack_url_env,

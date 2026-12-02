@@ -1,8 +1,12 @@
 # SelfHeal API — Cloud Run deployment manifest (EXP-11/T12).
 #
-# Single-instance constraint (eng-review D4): the control plane uses SQLite at
-# SELFHEAL_DB_PATH on a mounted Cloud Storage (gcsfuse) volume. Do NOT raise
-# maxScale above 1 until the Postgres migration lands.
+# Control-plane state lives in Postgres via SELFHEAL_DATABASE_URL (Neon,
+# Supabase, RDS, ...). The `postgres` extra ships psycopg in the image.
+#
+# maxScale stays at 1 for now: the in-process schedulers (digest, spec-watch)
+# and auto-heal worker are not yet leader-elected, so >1 instance would
+# duplicate scheduled jobs. Postgres removes the database ceiling — raise
+# maxScale once scheduler leader-election lands.
 #
 # Required Secret Manager secrets (names are placeholders — create per env):
 #   selfheal-state-secret      -> SELFHEAL_STATE_SECRET
@@ -14,10 +18,9 @@
 #   github-app-slug            -> SELFHEAL_GITHUB_APP_SLUG
 #   stripe-secret-key          -> STRIPE_SECRET_KEY
 #   stripe-webhook-secret      -> STRIPE_WEBHOOK_SECRET
+#   database-url               -> SELFHEAL_DATABASE_URL (postgresql://...)
 #   anthropic-api-key          -> ANTHROPIC_API_KEY (optional; LLM fallback)
 #   smtp-password              -> SELFHEAL_SMTP_PASS (optional; email alerts)
-#
-# Required GCS bucket for state: gs://<project>-selfheal-state (created in runbook).
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
@@ -31,7 +34,7 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
-        # D4: single instance — SQLite on gcsfuse is not multi-writer safe.
+        # maxScale=1 until scheduler leader-election lands (see header).
         autoscaling.knative.dev/maxScale: "1"
     spec:
       containerConcurrency: 80
@@ -49,8 +52,11 @@ spec:
           env:
             - name: SELFHEAL_RETENTION_DAYS
               value: "30"
-            - name: SELFHEAL_DB_PATH
-              value: "/state/selfheal.db"
+            - name: SELFHEAL_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: database-url
+                  key: latest
             - name: SELFHEAL_PUBLIC_BASE_URL
               value: "https://selfheal-api-PROJECT_ID.us-central1.run.app"
             - name: SELFHEAL_GITHUB_APP_ID
@@ -103,9 +109,6 @@ spec:
                 secretKeyRef:
                   name: anthropic-api-key
                   key: latest
-          volumeMounts:
-            - name: selfheal-state
-              mountPath: /state
           startupProbe:
             httpGet:
               path: /readyz
@@ -122,9 +125,3 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 3
             failureThreshold: 3
-      volumes:
-        - name: selfheal-state
-          csi:
-            driver: gcsfuse.run.googleapis.com
-            volumeAttributes:
-              bucketName: PROJECT_ID-selfheal-state

@@ -19,8 +19,9 @@ an OSS SDK (`selfheal-api`) and a hosted control plane (same package,
 See `docs/adr/` (000–008). Highlights:
 
 - ADR-001: redacted-AST synthesis, zero-PII telemetry.
-- ADR-003/008: stdlib HTTP server + durable SQLite (`SELFHEAL_DB_PATH`),
-  single-instance Cloud Run posture.
+- ADR-003/008/009: stdlib HTTP server + durable control-plane store —
+  SQLite locally, Postgres (`SELFHEAL_DATABASE_URL`) hosted; single-instance
+  Cloud Run posture pending scheduler leader-election.
 - EXP-12-SBX: tenant-code execution in `resource.setrlimit` subprocess —
   vendor sandbox evaluation recorded in `docs/security/sandbox-eval.md`.
 

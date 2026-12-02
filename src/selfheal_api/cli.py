@@ -483,13 +483,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     binary_paths = {name: shutil.which(name) for name in binary_names}
     anthropic_configured = bool(os.environ.get("ANTHROPIC_API_KEY"))
     db_path_env = os.environ.get("SELFHEAL_DB_PATH", "").strip() or ":memory:"
-    db_writable = (
-        True
-        if db_path_env == ":memory:" or db_path_env.startswith("file:")
-        else os.access(Path(db_path_env).parent, os.W_OK)
-        if Path(db_path_env).parent.exists()
-        else True
-    )
+    database_url_env = os.environ.get("SELFHEAL_DATABASE_URL", "").strip()
+    if database_url_env:
+        db_writable = True  # connectivity is verified at server start
+        db_engine = "postgres"
+    else:
+        db_engine = "sqlite"
+        db_writable = (
+            True
+            if db_path_env == ":memory:" or db_path_env.startswith("file:")
+            else os.access(Path(db_path_env).parent, os.W_OK)
+            if Path(db_path_env).parent.exists()
+            else True
+        )
 
     healthy = python_ok and pydantic_ok and libcst_ok and db_writable
 
@@ -499,6 +505,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "SELFHEAL_STATE_SECRET",
         "SELFHEAL_JOBS_TOKEN",
         "SELFHEAL_DB_PATH",
+        "SELFHEAL_DATABASE_URL",
         "SELFHEAL_PUBLIC_BASE_URL",
         "SELFHEAL_GITHUB_APP_ID",
         "SELFHEAL_GITHUB_APP_PRIVATE_KEY",
@@ -528,6 +535,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "healthy": healthy,
             "python_version": {"version": py_ver, "ok": python_ok},
             "sqlite": {
+                "engine": db_engine,
                 "version": sqlite3.sqlite_version,
                 "db_path": db_path_env,
                 "writable": db_writable,

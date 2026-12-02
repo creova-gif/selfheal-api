@@ -1,22 +1,24 @@
 # Deploying SelfHeal API to Cloud Run
 
-EXP-11/T12 runbook. Single-instance posture (eng-review D4): `maxScale: 1`,
-SQLite state on a gcsfuse-mounted Cloud Storage bucket.
+EXP-11/T12 runbook. `maxScale: 1` while schedulers run in-process;
+control-plane state lives in Postgres via `SELFHEAL_DATABASE_URL`
+(Neon, Supabase, RDS, or any `postgresql://` endpoint). SQLite remains
+the zero-config local default.
 
 ## Prerequisites
 
 - `gcloud` authenticated with a project (`gcloud config set project <id>`)
 - Artifact Registry or Container Registry repo for images
+- A Postgres database (Neon free tier works: create project → copy the
+  pooled connection string)
 - A domain (optional) for the Cloud Run domain mapping
 
-## 1. State bucket (once per environment)
+## 1. Database (once per environment)
 
-```bash
-gcloud storage buckets create gs://<project>-selfheal-state \
-  --project=<project> --location=us-central1
-```
-
-SQLite lives at `/state/selfheal.db` on this bucket via gcsfuse.
+Create a Neon project (console.neon.tech) or Supabase project, then copy
+the connection string — it becomes the `database-url` secret in step 2.
+Schema is created automatically on first boot (`CREATE TABLE IF NOT
+EXISTS`); no migration step is required for a fresh deploy.
 
 ## 2. Secrets (Secret Manager)
 
@@ -26,11 +28,13 @@ Create each secret (values never in the repo):
 for s in selfheal-state-secret selfheal-jobs-token selfheal-webhook-secret \
          github-app-webhook-secret github-app-id github-app-private-key \
          github-app-slug stripe-secret-key stripe-webhook-secret \
-         anthropic-api-key smtp-password; do
+         database-url anthropic-api-key smtp-password; do
   gcloud secrets create "$s" --replication-policy=automatic
 done
 # then add versions, e.g.:
 echo -n "$STATE_SECRET" | gcloud secrets versions add selfheal-state-secret --data-file=-
+echo -n "postgresql://user:pass@host/db?sslmode=require" \
+  | gcloud secrets versions add database-url --data-file=-
 ```
 
 Grant the Cloud Run service account `roles/secretmanager.secretAccessor` on
@@ -60,7 +64,8 @@ selfheal doctor --deploy-url "$SELFHEAL_URL"   # deploy-config check (T12)
 ```
 
 `/readyz` pings the ledger, billing, and installation stores — it fails until
-the gcsfuse volume is mounted and `SELFHEAL_DB_PATH` is writable.
+`SELFHEAL_DATABASE_URL` is reachable (Postgres on Neon/Supabase/RDS) or, when
+unset, the SQLite path is writable.
 
 ## 6. Domain mapping (optional)
 
@@ -89,5 +94,6 @@ SELFHEAL_SPECWATCH_INTERVAL_SECONDS=3600
 
 ## Scale-out caveat
 
-Do **not** raise `maxScale` above 1 while state is SQLite-on-gcsfuse.
-Postgres migration is the documented path to multi-instance (post-launch TODO).
+State is Postgres, so the database no longer caps instances — but
+`maxScale` stays at 1 until scheduler leader-election lands (digest and
+spec-watch run in-process and would duplicate across instances).

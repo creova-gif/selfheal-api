@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import sqlite3
 import threading
 import time
 import urllib.error
@@ -14,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
+
+from selfheal_api.db import Database
 
 
 class PlanTier(StrEnum):
@@ -121,20 +122,16 @@ class BillingStore:
             raise ValueError("max_processed_events must be >= 1")
 
         resolved_path = str(db_path)
-        if resolved_path != ":memory:" and not resolved_path.startswith("file:"):
-            Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
         self._closed = False
         self._max_events = resolved_max
-        self._conn = sqlite3.connect(resolved_path, check_same_thread=False)
+        self._db = Database(resolved_path)
         self._initialize_schema()
 
     def _initialize_schema(self) -> None:
         with self._lock:
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS subscriptions (
                     org_id TEXT PRIMARY KEY,
@@ -146,7 +143,7 @@ class BillingStore:
                 )
                 """
             )
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS processed_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,7 +151,7 @@ class BillingStore:
                 )
                 """
             )
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS customer_org_map (
                     customer_id TEXT PRIMARY KEY,
@@ -162,7 +159,7 @@ class BillingStore:
                 )
                 """
             )
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS event_watermarks (
                     scope_key TEXT PRIMARY KEY,
@@ -170,11 +167,11 @@ class BillingStore:
                 )
                 """
             )
-            self._conn.commit()
+            self._db.commit()
 
     def get_subscription(self, org_id: str) -> SubscriptionState:
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT org_id, tier, status, stripe_customer_id, stripe_subscription_id
                 FROM subscriptions
@@ -194,7 +191,7 @@ class BillingStore:
 
     def list_org_ids(self) -> list[str]:
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._db.execute(
                 "SELECT org_id FROM subscriptions ORDER BY org_id ASC"
             ).fetchall()
         return [str(row[0]) for row in rows]
@@ -202,7 +199,7 @@ class BillingStore:
     def upsert_subscription(self, state: SubscriptionState) -> SubscriptionState:
         now = time.time()
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 """
                 INSERT INTO subscriptions (
                     org_id,
@@ -229,7 +226,7 @@ class BillingStore:
                 ),
             )
             if state.stripe_customer_id:
-                self._conn.execute(
+                self._db.execute(
                     """
                     INSERT INTO customer_org_map (customer_id, org_id)
                     VALUES (?, ?)
@@ -238,7 +235,7 @@ class BillingStore:
                     """,
                     (state.stripe_customer_id, state.org_id),
                 )
-            self._conn.commit()
+            self._db.commit()
         return state.model_copy()
 
     _PAID_ACTIVE_STATUSES = {"active", "trialing", "past_due"}
@@ -257,7 +254,7 @@ class BillingStore:
     ) -> str | None:
         with self._lock:
             if subscription_id:
-                row = self._conn.execute(
+                row = self._db.execute(
                     """
                     SELECT org_id FROM subscriptions
                     WHERE stripe_subscription_id = ?
@@ -268,7 +265,7 @@ class BillingStore:
                 if row is not None:
                     return str(row[0])
             if customer_id:
-                row = self._conn.execute(
+                row = self._db.execute(
                     """
                     SELECT org_id FROM subscriptions
                     WHERE stripe_customer_id = ?
@@ -278,7 +275,7 @@ class BillingStore:
                 ).fetchone()
                 if row is not None:
                     return str(row[0])
-                map_row = self._conn.execute(
+                map_row = self._db.execute(
                     """
                     SELECT org_id FROM customer_org_map
                     WHERE customer_id = ?
@@ -293,13 +290,19 @@ class BillingStore:
     def mark_event_processed(self, event_id: str) -> bool:
         """Record `event_id` if unseen. Returns True if new, False if duplicate."""
         with self._lock:
-            cursor = self._conn.execute(
-                "INSERT OR IGNORE INTO processed_events (event_id) VALUES (?)",
-                (event_id,),
-            )
+            if self._db.dialect == "postgres":
+                dedup_sql = (
+                    "INSERT INTO processed_events (event_id) VALUES (?)"
+                    " ON CONFLICT DO NOTHING"
+                )
+            else:
+                dedup_sql = (
+                    "INSERT OR IGNORE INTO processed_events (event_id) VALUES (?)"
+                )
+            cursor = self._db.execute(dedup_sql, (event_id,))
             if cursor.rowcount == 0:
                 return False
-            self._conn.execute(
+            self._db.execute(
                 """
                 DELETE FROM processed_events
                 WHERE seq NOT IN (
@@ -310,12 +313,12 @@ class BillingStore:
                 """,
                 (self._max_events,),
             )
-            self._conn.commit()
+            self._db.commit()
             return True
 
     def is_event_processed(self, event_id: str) -> bool:
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 "SELECT 1 FROM processed_events WHERE event_id = ? LIMIT 1",
                 (event_id,),
             ).fetchone()
@@ -332,14 +335,14 @@ class BillingStore:
         if created is None:
             return False
         with self._lock:
-            org_row = self._conn.execute(
+            org_row = self._db.execute(
                 "SELECT created_ts FROM event_watermarks WHERE scope_key = ?",
                 (f"org:{org_id}",),
             ).fetchone()
             if org_row is not None and created < int(org_row[0]):
                 return True
             if subscription_id:
-                sub_row = self._conn.execute(
+                sub_row = self._db.execute(
                     "SELECT created_ts FROM event_watermarks WHERE scope_key = ?",
                     (f"sub:{subscription_id}",),
                 ).fetchone()
@@ -358,7 +361,7 @@ class BillingStore:
         if created is None:
             return
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 """
                 INSERT INTO event_watermarks (scope_key, created_ts)
                 VALUES (?, ?)
@@ -368,7 +371,7 @@ class BillingStore:
                 (f"org:{org_id}", created),
             )
             if subscription_id:
-                self._conn.execute(
+                self._db.execute(
                     """
                     INSERT INTO event_watermarks (scope_key, created_ts)
                     VALUES (?, ?)
@@ -377,7 +380,7 @@ class BillingStore:
                     """,
                     (f"sub:{subscription_id}", created),
                 )
-            self._conn.commit()
+            self._db.commit()
 
     def ping(self) -> bool:
         """Check database connectivity, returning False if closed or on SQLite errors."""
@@ -385,8 +388,8 @@ class BillingStore:
             if self._closed:
                 return False
             try:
-                self._conn.execute("SELECT 1").fetchone()
-            except sqlite3.Error:
+                self._db.execute("SELECT 1").fetchone()
+            except self._db.error_exc:
                 return False
         return True
 
@@ -394,7 +397,7 @@ class BillingStore:
         """Close the underlying SQLite connection."""
         with self._lock:
             if not self._closed:
-                self._conn.close()
+                self._db.close()
                 self._closed = True
 
 

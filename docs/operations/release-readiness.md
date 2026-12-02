@@ -32,7 +32,7 @@ and lists the external-account steps that remain before public launch.
 
 ## Known limitations (honest)
 
-- **Single-instance only** (D4): SQLite on gcsfuse; `maxScale=1`. Postgres migration is the documented post-launch path.
+- **Single-instance only**: `maxScale=1` while schedulers run in-process. Control-plane state is Postgres (`SELFHEAL_DATABASE_URL`, Neon/Supabase/RDS); SQLite remains the local default. Scale-out needs scheduler leader-election.
 - **Auto-heal PRs are drafts** — by design; human merge required.
 - **Sandbox** is rlimit-subprocess isolation (evaluated vs Boxlet/Keelway in `docs/security/sandbox-eval.md`); not a VM-grade boundary.
 - **GraphQL/AsyncAPI drift** not covered (EXP-14 deferred).

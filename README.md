@@ -230,7 +230,8 @@ See [`.env.example`](.env.example) for a starter template. The hosted server (`s
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP listen port for `selfheal-server` / Cloud Run. |
 | `SELFHEAL_HOST` | `0.0.0.0` | Bind host address for `selfheal-server`. |
-| `SELFHEAL_DB_PATH` | `:memory:` | SQLite WAL persistence path (e.g. `/data/selfheal.db`) for ledger, billing, and installations. |
+| `SELFHEAL_DB_PATH` | `:memory:` | SQLite path for local dev (ignored when `SELFHEAL_DATABASE_URL` is set). |
+| `SELFHEAL_DATABASE_URL` | `""` | Postgres URL (`postgresql://…`, Neon/Supabase/RDS) for hosted deploys; requires `pip install "datapi-selfheal[postgres]"`. |
 | `SELFHEAL_RETENTION_DAYS` | `0` | Startup retention window in days (`> 0` prunes expired drift events on boot). |
 | `SELFHEAL_MODELS` | `""` | Comma-separated `module.path:ClassName` specs loaded at startup. |
 | `SELFHEAL_WEBHOOK_SECRET` | `""` | HMAC-SHA256 shared secret for `POST /webhooks/drift`. |

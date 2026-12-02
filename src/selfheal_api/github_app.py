@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import threading
 import time
 import urllib.error
@@ -18,6 +17,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from selfheal_api.db import Database
 from selfheal_api.github_jwt import JwtError, mint_app_jwt
 
 _GITHUB_API_VERSION = "2022-11-28"
@@ -58,19 +58,15 @@ class InstallationRegistry:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         resolved_path = str(db_path)
-        if resolved_path != ":memory:" and not resolved_path.startswith("file:"):
-            Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
         self._closed = False
-        self._conn = sqlite3.connect(resolved_path, check_same_thread=False)
+        self._db = Database(resolved_path)
         self._initialize_schema()
 
     def _initialize_schema(self) -> None:
         with self._lock:
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute(
+            self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS installations (
                     installation_id INTEGER PRIMARY KEY,
@@ -87,14 +83,22 @@ class InstallationRegistry:
                 """
             )
             self._migrate_installations_schema()
-            self._conn.commit()
+            self._db.commit()
 
     def _migrate_installations_schema(self) -> None:
         """Idempotent column adds for pre-migration installations tables."""
-        existing = {
-            str(row[1])
-            for row in self._conn.execute("PRAGMA table_info(installations)")
-        }
+        if self._db.dialect == "postgres":
+            rows = self._db.execute(
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_name = ?",
+                ("installations",),
+            ).fetchall()
+            existing = {str(row[0]) for row in rows}
+        else:
+            existing = {
+                str(row[1])
+                for row in self._db.execute("PRAGMA table_info(installations)")
+            }
         for column, ddl in (
             (
                 "auto_heal_enabled",
@@ -113,7 +117,7 @@ class InstallationRegistry:
             ),
         ):
             if column not in existing:
-                self._conn.execute(ddl)
+                self._db.execute(ddl)
 
     _SELECT_COLS = (
         "installation_id, org_id, account_login, repositories_json, suspended,"
@@ -160,11 +164,11 @@ class InstallationRegistry:
         repos_json = json.dumps(list(record.repositories))
         suspended_int = 1 if record.suspended else 0
         with self._lock:
-            self._conn.execute(
+            self._db.execute(
                 "DELETE FROM installations WHERE org_id = ? AND installation_id != ?",
                 (record.org_id, record.installation_id),
             )
-            self._conn.execute(
+            self._db.execute(
                 """
                 INSERT INTO installations (
                     installation_id,
@@ -190,12 +194,12 @@ class InstallationRegistry:
                     now,
                 ),
             )
-            self._conn.commit()
+            self._db.commit()
         return record
 
     def list_org_ids(self) -> list[str]:
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._db.execute(
                 "SELECT org_id FROM installations ORDER BY org_id ASC"
             ).fetchall()
         return [str(row[0]) for row in rows]
@@ -203,7 +207,7 @@ class InstallationRegistry:
     def remove(self, installation_id: int) -> InstallationRecord | None:
         """Remove an installation by installation_id, returning it if present."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -215,11 +219,11 @@ class InstallationRegistry:
             ).fetchone()
             if row is None:
                 return None
-            self._conn.execute(
+            self._db.execute(
                 "DELETE FROM installations WHERE installation_id = ?",
                 (installation_id,),
             )
-            self._conn.commit()
+            self._db.commit()
         return self._row_to_record(row)
 
     def add_repositories(
@@ -227,7 +231,7 @@ class InstallationRegistry:
     ) -> InstallationRecord | None:
         """Add repositories to an existing installation, preserving order."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -242,11 +246,11 @@ class InstallationRegistry:
             record = self._row_to_record(row)
             merged = tuple(dict.fromkeys([*record.repositories, *repos]))
             updated = record.model_copy(update={"repositories": merged})
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE installations SET repositories_json = ? WHERE installation_id = ?",
                 (json.dumps(list(merged)), installation_id),
             )
-            self._conn.commit()
+            self._db.commit()
         return updated
 
     def remove_repositories(
@@ -255,7 +259,7 @@ class InstallationRegistry:
         """Remove repositories from an existing installation."""
         to_remove = set(repos)
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -270,11 +274,11 @@ class InstallationRegistry:
             record = self._row_to_record(row)
             remaining = tuple(r for r in record.repositories if r not in to_remove)
             updated = record.model_copy(update={"repositories": remaining})
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE installations SET repositories_json = ? WHERE installation_id = ?",
                 (json.dumps(list(remaining)), installation_id),
             )
-            self._conn.commit()
+            self._db.commit()
         return updated
 
     def set_suspended(
@@ -282,7 +286,7 @@ class InstallationRegistry:
     ) -> InstallationRecord | None:
         """Update the suspended flag for an existing installation."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -296,11 +300,11 @@ class InstallationRegistry:
                 return None
             record = self._row_to_record(row)
             updated = record.model_copy(update={"suspended": suspended})
-            self._conn.execute(
+            self._db.execute(
                 "UPDATE installations SET suspended = ? WHERE installation_id = ?",
                 (1 if suspended else 0, installation_id),
             )
-            self._conn.commit()
+            self._db.commit()
         return updated
 
     def update_org_settings(
@@ -334,11 +338,11 @@ class InstallationRegistry:
         if not sets:
             return self.get_by_org(org_id)
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._db.execute(
                 f"UPDATE installations SET {', '.join(sets)} WHERE org_id = ?",
                 (*params, org_id),
             )
-            self._conn.commit()
+            self._db.commit()
             if cur.rowcount == 0:
                 return None
         return self.get_by_org(org_id)
@@ -346,7 +350,7 @@ class InstallationRegistry:
     def get_by_org(self, org_id: str) -> InstallationRecord | None:
         """Look up an installation record by org_id."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -361,7 +365,7 @@ class InstallationRegistry:
     def get_by_installation(self, installation_id: int) -> InstallationRecord | None:
         """Look up an installation record by installation_id."""
         with self._lock:
-            row = self._conn.execute(
+            row = self._db.execute(
                 """
                 SELECT installation_id, org_id, account_login, repositories_json, suspended,
                     auto_heal_enabled, auto_heal_allowed_kinds, installed_by, alert_email,
@@ -379,8 +383,8 @@ class InstallationRegistry:
             if self._closed:
                 return False
             try:
-                self._conn.execute("SELECT 1").fetchone()
-            except sqlite3.Error:
+                self._db.execute("SELECT 1").fetchone()
+            except self._db.error_exc:
                 return False
         return True
 
@@ -388,7 +392,7 @@ class InstallationRegistry:
         """Close the underlying SQLite connection."""
         with self._lock:
             if not self._closed:
-                self._conn.close()
+                self._db.close()
                 self._closed = True
 
 

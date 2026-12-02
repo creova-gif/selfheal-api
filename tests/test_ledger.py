@@ -191,7 +191,7 @@ def test_org_summary_aggregation() -> None:
 
 def test_closed_ledger_raises_runtime_error_and_sets_busy_timeout() -> None:
     ledger = DriftLedger(":memory:")
-    busy_timeout_row = ledger._conn.execute("PRAGMA busy_timeout").fetchone()
+    busy_timeout_row = ledger._db.execute("PRAGMA busy_timeout").fetchone()
     assert busy_timeout_row is not None
     assert int(busy_timeout_row[0]) == 5000
 
@@ -263,7 +263,7 @@ def test_ping_and_global_totals() -> None:
 
 def test_ping_returns_false_on_sqlite_error() -> None:
     ledger = DriftLedger(":memory:")
-    ledger._conn.close()
+    ledger._db.close()
     try:
         assert ledger.ping() is False
     finally:

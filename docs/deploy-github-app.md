@@ -142,6 +142,7 @@ Generate and store (per `docs/deploy-cloud-run.md` §2):
 | `selfheal-state-secret` | `openssl rand -hex 32` |
 | `selfheal-jobs-token` | `openssl rand -hex 32` |
 | `selfheal-webhook-secret` | `openssl rand -hex 32` |
+| `database-url` | Neon/Supabase `postgresql://…` connection string |
 | `anthropic-api-key` | optional — LLM patch fallback only |
 | `smtp-*` | optional — email alerts |
 
