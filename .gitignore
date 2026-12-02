@@ -14,3 +14,6 @@ build/
 .coverage
 htmlcov/
 .gstack/
+
+# Local selfheal connect output (org settings, no secrets but machine-local)
+selfheal.config.json
