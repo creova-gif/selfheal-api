@@ -1,9 +1,10 @@
 # Deploying SelfHeal API to Cloud Run
 
-EXP-11/T12 runbook. `maxScale: 1` while schedulers run in-process;
-control-plane state lives in Postgres via `SELFHEAL_DATABASE_URL`
-(Neon, Supabase, RDS, or any `postgresql://` endpoint). SQLite remains
-the zero-config local default.
+EXP-11/T12 runbook. `maxScale: 1` by default (in-memory rate limiters are
+per-instance); schedulers are lease-elected via Postgres so scale-out is
+safe once a shared limiter lands. Control-plane state lives in Postgres
+via `SELFHEAL_DATABASE_URL` (Neon, Supabase, RDS, or any
+`postgresql://` endpoint). SQLite remains the zero-config local default.
 
 ## Prerequisites
 
@@ -92,8 +93,10 @@ SELFHEAL_DIGEST_SCHEDULER=inprocess SELFHEAL_DIGEST_INTERVAL_SECONDS=604800
 SELFHEAL_SPECWATCH_INTERVAL_SECONDS=3600
 ```
 
-## Scale-out caveat
+## Scale-out
 
-State is Postgres, so the database no longer caps instances — but
-`maxScale` stays at 1 until scheduler leader-election lands (digest and
-spec-watch run in-process and would duplicate across instances).
+State is Postgres and schedulers self-elect a leader through
+`scheduler_leases` rows (works through transaction-mode poolers), so
+instances can scale horizontally. `maxScale` stays at 1 in the shipped
+manifest because the per-key rate limiters are in-memory — raising it
+multiplies effective RPM quotas until a shared limiter is added.

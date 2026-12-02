@@ -58,5 +58,10 @@ leader-election is the remaining scale-out prerequisite, not the database.
   fallback).
 - `lastval()` is session-scoped: correct for the single-row INSERTs the
   stores perform; multi-row `executemany` + `lastrowid` would be wrong.
+- PG `REAL` is `float4` — too coarse for epoch timestamps — so the
+  rewriter maps `REAL` → `DOUBLE PRECISION` on Postgres.
+- Session-level advisory locks do **not** work through transaction-mode
+  poolers (Neon/Supabase), so scheduler leader-election uses a
+  `scheduler_leases` table with atomic UPDATE-then-INSERT claims instead.
 - Verified against a real Neon database via
   `SELFHEAL_TEST_DATABASE_URL`-gated tests in `tests/test_db.py`.

@@ -3,10 +3,11 @@
 # Control-plane state lives in Postgres via SELFHEAL_DATABASE_URL (Neon,
 # Supabase, RDS, ...). The `postgres` extra ships psycopg in the image.
 #
-# maxScale stays at 1 for now: the in-process schedulers (digest, spec-watch)
-# and auto-heal worker are not yet leader-elected, so >1 instance would
-# duplicate scheduled jobs. Postgres removes the database ceiling — raise
-# maxScale once scheduler leader-election lands.
+# Schedulers (digest, spec-watch) elect a single leader per cycle via
+# Postgres lease rows (scheduler_leases), so they are safe at maxScale>1.
+# maxScale stays at 1 by default: the per-key rate limiters are in-memory,
+# so effective RPM quotas multiply by instance count until a shared
+# limiter lands. Raise deliberately once that's acceptable.
 #
 # Required Secret Manager secrets (names are placeholders — create per env):
 #   selfheal-state-secret      -> SELFHEAL_STATE_SECRET
@@ -34,7 +35,8 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
-        # maxScale=1 until scheduler leader-election lands (see header).
+        # See header: scale-out is safe for schedulers (lease-elected);
+        # kept at 1 until shared rate limiting lands.
         autoscaling.knative.dev/maxScale: "1"
     spec:
       containerConcurrency: 80

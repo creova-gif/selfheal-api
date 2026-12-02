@@ -32,7 +32,7 @@ and lists the external-account steps that remain before public launch.
 
 ## Known limitations (honest)
 
-- **Single-instance only**: `maxScale=1` while schedulers run in-process. Control-plane state is Postgres (`SELFHEAL_DATABASE_URL`, Neon/Supabase/RDS); SQLite remains the local default. Scale-out needs scheduler leader-election.
+- **`maxScale=1` by default**: schedulers are Postgres lease-elected (scale-out safe), but per-key rate limiters are in-memory — effective RPM quotas multiply per instance until a shared limiter lands.
 - **Auto-heal PRs are drafts** — by design; human merge required.
 - **Sandbox** is rlimit-subprocess isolation (evaluated vs Boxlet/Keelway in `docs/security/sandbox-eval.md`); not a VM-grade boundary.
 - **GraphQL/AsyncAPI drift** not covered (EXP-14 deferred).

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +19,7 @@ from selfheal_api.db import (
 )
 from selfheal_api.github_app import InstallationRegistry
 from selfheal_api.ledger import DriftLedger
-from selfheal_api.server_hosted import HostedStateStore
+from selfheal_api.server_hosted import HostedStateStore, _scheduler_lock_held
 
 
 def test_is_postgres_url() -> None:
@@ -54,6 +55,10 @@ def test_rewrite_pg_ddl_and_insert_or_ignore() -> None:
     # non-matching statements pass through untouched
     plain = "SELECT * FROM t WHERE a = ?"
     assert _rewrite_pg(plain) == plain
+    # REAL -> DOUBLE PRECISION (float4 can't hold epoch timestamps)
+    assert "created_at DOUBLE PRECISION NOT NULL" in _rewrite_pg(
+        "CREATE TABLE t (created_at REAL NOT NULL)"
+    )
 
 
 def test_split_script() -> None:
@@ -99,6 +104,27 @@ def test_database_postgres_requires_driver_or_server() -> None:
         Database("postgresql://u:p@127.0.0.1:1/nope")
 
 
+def test_scheduler_lock_held_defaults_true_without_store() -> None:
+    server = SimpleNamespace(hosted_store=None)
+    assert _scheduler_lock_held(server, "digest", 60.0) is True
+
+
+def test_scheduler_lease_single_owner_sqlite() -> None:
+    store = HostedStateStore(":memory:")
+    try:
+        assert store.claim_scheduler_lease("digest", "inst-a", 60.0) is True
+        # same owner renews
+        assert store.claim_scheduler_lease("digest", "inst-a", 60.0) is True
+        # different owner loses while the lease is fresh
+        assert store.claim_scheduler_lease("digest", "inst-b", 60.0) is False
+        # an already-expired lease is claimable by another owner
+        assert store.claim_scheduler_lease("specwatch", "inst-a", -1.0) is True
+        assert store.claim_scheduler_lease("specwatch", "inst-b", 60.0) is True
+        assert store.claim_scheduler_lease("specwatch", "inst-a", 60.0) is False
+    finally:
+        store.close()
+
+
 _PG_URL = os.environ.get("SELFHEAL_TEST_DATABASE_URL", "").strip()
 
 
@@ -120,6 +146,25 @@ def test_all_stores_roundtrip_on_postgres() -> None:
     finally:
         for store in stores:
             store.close()
+
+
+@pytest.mark.skipif(not _PG_URL, reason="SELFHEAL_TEST_DATABASE_URL not set")
+def test_scheduler_lease_mutual_exclusion_on_postgres() -> None:
+    """Two store instances contend for one lease — exactly one wins until
+    expiry (the multi-instance scheduler leader-election primitive)."""
+    a = HostedStateStore(db_path=_PG_URL)
+    b = HostedStateStore(db_path=_PG_URL)
+    try:
+        assert a.claim_scheduler_lease("digest", "inst-a", 60.0) is True
+        assert b.claim_scheduler_lease("digest", "inst-b", 60.0) is False
+        # renewal by holder still wins; an expired lease hands over
+        assert a.claim_scheduler_lease("digest", "inst-a", 60.0) is True
+        assert a.claim_scheduler_lease("specwatch", "inst-a", -1.0) is True
+        assert b.claim_scheduler_lease("specwatch", "inst-b", 60.0) is True
+        assert a.claim_scheduler_lease("specwatch", "inst-a", 60.0) is False
+    finally:
+        a.close()
+        b.close()
 
 
 @pytest.mark.skipif(not _PG_URL, reason="SELFHEAL_TEST_DATABASE_URL not set")

@@ -12,8 +12,10 @@ import hmac
 import html
 import json
 import logging
+import os
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -136,6 +138,11 @@ class HostedStateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_spec_events_org
                 ON spec_events(org_id, event_id DESC);
+            CREATE TABLE IF NOT EXISTS scheduler_leases (
+                name TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
             """
         )
         self._db.commit()
@@ -633,6 +640,40 @@ class HostedStateStore:
         except json.JSONDecodeError:
             return None
         return data if isinstance(data, dict) else None
+
+    def claim_scheduler_lease(
+        self, name: str, owner: str, ttl_seconds: float
+    ) -> bool:
+        """Claim (or renew) a named scheduler lease; True iff we hold it.
+
+        Lease-table leader election that works through transaction-mode
+        poolers (Neon/Supabase), unlike session advisory locks: the claim
+        is an atomic UPDATE-then-INSERT guarded by ``expires_at``, so
+        exactly one owner wins per lease name. The holder renews each
+        cycle; if it dies the lease expires and another instance claims
+        it on its next tick.
+        """
+        now = time.time()
+        expires = now + ttl_seconds
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE scheduler_leases"
+                " SET owner = ?, expires_at = ?"
+                " WHERE name = ? AND expires_at <= ?",
+                (owner, expires, name, now),
+            )
+            if cur.rowcount == 0:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO scheduler_leases"
+                    " (name, owner, expires_at) VALUES (?, ?, ?)",
+                    (name, owner, expires),
+                )
+            row = self._db.execute(
+                "SELECT owner FROM scheduler_leases WHERE name = ?",
+                (name,),
+            ).fetchone()
+            self._db.commit()
+        return row is not None and str(row[0]) == owner
 
     def ping(self) -> bool:
         try:
@@ -1664,12 +1705,42 @@ def run_org_digests(
     return results
 
 
+# Lease names electing which instance runs each periodic job. The lease
+# TTL is renewed every cycle; a dead holder's lease expires and another
+# instance claims it on its next tick (failover).
+_DIGEST_LEASE = "digest"
+_SPECWATCH_LEASE = "specwatch"
+_INSTANCE_ID = f"{socket.gethostname()}:{os.getpid()}"
+
+
+def _scheduler_lock_held(
+    server: Any, lease_name: str, ttl_seconds: float
+) -> bool:
+    """True when this instance may run the scheduled cycle.
+
+    Claims a row in ``scheduler_leases`` — an atomic lease that works
+    through transaction-mode poolers (Neon/Supabase), unlike session
+    advisory locks. On SQLite or test doubles without a hosted store
+    there is no cross-instance contention, so this returns True,
+    preserving single-process behavior.
+    """
+    store = getattr(server, "hosted_store", None)
+    claim = getattr(store, "claim_scheduler_lease", None)
+    if claim is None:
+        return True
+    return bool(claim(lease_name, _INSTANCE_ID, ttl_seconds))
+
+
 def start_digest_scheduler(server: Any, *, interval_seconds: float) -> threading.Thread:
     """In-process weekly digest fallback (SELFHEAL_DIGEST_SCHEDULER=inprocess)."""
 
     def _loop() -> None:
         while True:
             time.sleep(interval_seconds)
+            if not _scheduler_lock_held(
+                server, _DIGEST_LEASE, max(interval_seconds, 60.0)
+            ):
+                continue
             try:
                 run_org_digests(server)
             except Exception:
@@ -1688,6 +1759,10 @@ def start_specwatch_scheduler(
     def _loop() -> None:
         while True:
             time.sleep(interval_seconds)
+            if not _scheduler_lock_held(
+                server, _SPECWATCH_LEASE, max(interval_seconds, 60.0)
+            ):
+                continue
             try:
                 run_spec_watch_cycle(server.hosted_store)
             except Exception:

@@ -1,10 +1,11 @@
 # Operations Runbooks
 
-Single-instance deployment: Cloud Run `max-instances=1`. Control-plane
-state lives in Postgres via `SELFHEAL_DATABASE_URL` (Neon, Supabase, RDS);
+Deployment: Cloud Run, `maxScale=1` by default. Control-plane state
+lives in Postgres via `SELFHEAL_DATABASE_URL` (Neon, Supabase, RDS);
 SQLite remains the zero-config local-dev default (`SELFHEAL_DB_PATH`).
-Scale-out beyond 1 instance still requires scheduler leader-election
-(digest/spec-watch run in-process) — see `deploy/cloudrun.yaml`.
+Schedulers self-elect a leader via `scheduler_leases`, so scale-out is
+safe — the remaining per-instance caveat is the in-memory rate limiter
+(see `deploy/cloudrun.yaml`).
 
 ## Install-token / state-nonce expiry
 

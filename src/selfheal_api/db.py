@@ -34,6 +34,9 @@ _PG_DDL_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 _IGNORED_INSERT_RE = re.compile(r"INSERT\s+OR\s+IGNORE\s+INTO", re.IGNORECASE)
+# PG REAL is float4 (~7 significant digits) — too coarse for epoch
+# timestamps (~1.7e9 needs float8). All store REAL columns are timestamps.
+_REAL_TYPE_RE = re.compile(r"\bREAL\b")
 
 
 def is_postgres_url(target: str) -> bool:
@@ -62,7 +65,7 @@ def _rewrite_pg(sql: str) -> str:
     into ``INSERT INTO ... ON CONFLICT DO NOTHING``. Safe to run on any
     statement — the patterns cannot appear inside bound parameters.
     """
-    rewritten = sql
+    rewritten = _REAL_TYPE_RE.sub("DOUBLE PRECISION", sql)
     for old, new in _PG_DDL_REPLACEMENTS:
         rewritten = rewritten.replace(old, new)
     match = _IGNORED_INSERT_RE.search(rewritten)
