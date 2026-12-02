@@ -125,6 +125,17 @@ def test_scheduler_lease_single_owner_sqlite() -> None:
         store.close()
 
 
+def test_allow_rate_enforces_limit_sqlite() -> None:
+    store = HostedStateStore(":memory:")
+    try:
+        assert all(store.allow_rate("k", 3) for _ in range(3))
+        assert store.allow_rate("k", 3) is False
+        # independent keys have independent windows
+        assert store.allow_rate("other", 3) is True
+    finally:
+        store.close()
+
+
 _PG_URL = os.environ.get("SELFHEAL_TEST_DATABASE_URL", "").strip()
 
 
@@ -162,6 +173,23 @@ def test_scheduler_lease_mutual_exclusion_on_postgres() -> None:
         assert a.claim_scheduler_lease("specwatch", "inst-a", -1.0) is True
         assert b.claim_scheduler_lease("specwatch", "inst-b", 60.0) is True
         assert a.claim_scheduler_lease("specwatch", "inst-a", 60.0) is False
+    finally:
+        a.close()
+        b.close()
+
+
+@pytest.mark.skipif(not _PG_URL, reason="SELFHEAL_TEST_DATABASE_URL not set")
+def test_allow_rate_shared_across_instances_on_postgres() -> None:
+    """Two store instances share one counter — the quota holds globally,
+    not per instance (multi-instance rate limiting)."""
+    a = HostedStateStore(db_path=_PG_URL)
+    b = HostedStateStore(db_path=_PG_URL)
+    try:
+        assert a.allow_rate("shared-key", 3) is True
+        assert a.allow_rate("shared-key", 3) is True
+        assert b.allow_rate("shared-key", 3) is True
+        assert b.allow_rate("shared-key", 3) is False
+        assert a.allow_rate("shared-key", 3) is False
     finally:
         a.close()
         b.close()

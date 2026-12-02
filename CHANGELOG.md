@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-02
+
+### Added
+
+- **Self-serve onboarding**: `GET /start` public onboarding page; `/install/link` is public (302 to GitHub for browsers); `/install/callback` verifies the claimed `org_id` against the GitHub installation account (`GET /app/installations/{id}`) — org spoofing is rejected; `/install/done` DataPI page with `selfheal connect --server` instructions.
+- **Console browser sessions**: `GET /console?key=<shk_…>` mints an HMAC-signed HttpOnly session cookie (Secure on HTTPS) so the console works in a browser without bearer tokens.
+- **Self-serve billing UX**: `/billing/upgrade` + `/billing/manage` GET redirects into Stripe Checkout/Portal; console billing panel (plain links, no JS under CSP); `?billing=success|cancel` notice banner; duplicate-subscription guard (`409 already_subscribed` + portal URL); plan allowlist `{active, trialing, past_due}`.
+- **Postgres control-plane store (ADR-009)**: `SELFHEAL_DATABASE_URL` (`postgresql://`, Neon/Supabase/RDS) via new `selfheal_api.db.Database` wrapper — dialect translation for `?`→`%s`, `AUTOINCREMENT`→identity, `INSERT OR IGNORE`→`ON CONFLICT DO NOTHING`, `lastrowid`→`lastval()`, `REAL`→`DOUBLE PRECISION`, `PRAGMA`→`information_schema`. Ships as the `postgres` extra (`psycopg[binary]`); SQLite remains the zero-config default. `deploy/cloudrun.yaml` now binds `database-url` from Secret Manager (gcsfuse volume removed).
+- **Scheduler leader-election**: digest + spec-watch schedulers claim `scheduler_leases` rows each cycle (atomic UPDATE-then-INSERT, pooler-safe — works through Neon/Supabase transaction-mode poolers where session advisory locks cannot).
+- **Shared hosted rate limiting**: `rate_counters` fixed-window table backs all hosted-route rate limits across instances.
+- **DataPI UI/UX alignment**: `/console` + `/dashboard` rebuilt on Paper brand tokens (Instrument Sans/IBM Plex Mono, paper/canvas grounds, hairline pills, dark scheme); marketing landing page (`site/index.html`) restyled to match; GitHub Pages deploy workflow.
+
+### Changed
+
+- `GET /install/link` no longer requires `SELFHEAL_WEBHOOK_SECRET` — verification moved to the callback.
+- README connect example and route list corrected; self-serve quickstart documented.
+
 ## [0.3.0] - 2026-12-01
 
 > **Distribution rename:** the PyPI package is published as `datapi-selfheal`

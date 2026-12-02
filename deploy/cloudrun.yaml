@@ -3,11 +3,11 @@
 # Control-plane state lives in Postgres via SELFHEAL_DATABASE_URL (Neon,
 # Supabase, RDS, ...). The `postgres` extra ships psycopg in the image.
 #
-# Schedulers (digest, spec-watch) elect a single leader per cycle via
-# Postgres lease rows (scheduler_leases), so they are safe at maxScale>1.
-# maxScale stays at 1 by default: the per-key rate limiters are in-memory,
-# so effective RPM quotas multiply by instance count until a shared
-# limiter lands. Raise deliberately once that's acceptable.
+# Schedulers (digest, spec-watch) elect a leader via scheduler_leases rows
+# and hosted-route rate limits use shared rate_counters rows — both safe
+# at maxScale>1. The per-tenant TokenBucketRateLimiter (API RPM quotas)
+# remains in-memory, so plan RPM limits are per-instance until a shared
+# bucket lands. maxScale stays at 1 by default; raise deliberately.
 #
 # Required Secret Manager secrets (names are placeholders — create per env):
 #   selfheal-state-secret      -> SELFHEAL_STATE_SECRET

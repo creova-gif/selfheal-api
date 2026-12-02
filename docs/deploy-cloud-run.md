@@ -95,8 +95,9 @@ SELFHEAL_SPECWATCH_INTERVAL_SECONDS=3600
 
 ## Scale-out
 
-State is Postgres and schedulers self-elect a leader through
-`scheduler_leases` rows (works through transaction-mode poolers), so
-instances can scale horizontally. `maxScale` stays at 1 in the shipped
-manifest because the per-key rate limiters are in-memory — raising it
-multiplies effective RPM quotas until a shared limiter is added.
+State is Postgres; schedulers self-elect via `scheduler_leases` and
+hosted-route rate limits share `rate_counters` — both safe through
+transaction-mode poolers. `maxScale` stays at 1 in the shipped manifest
+because the per-tenant `TokenBucketRateLimiter` (plan RPM quotas) is
+still in-memory: raising it makes RPM limits per-instance until a
+shared bucket lands.

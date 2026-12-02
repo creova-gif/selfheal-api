@@ -3,9 +3,10 @@
 Deployment: Cloud Run, `maxScale=1` by default. Control-plane state
 lives in Postgres via `SELFHEAL_DATABASE_URL` (Neon, Supabase, RDS);
 SQLite remains the zero-config local-dev default (`SELFHEAL_DB_PATH`).
-Schedulers self-elect a leader via `scheduler_leases`, so scale-out is
-safe — the remaining per-instance caveat is the in-memory rate limiter
-(see `deploy/cloudrun.yaml`).
+Schedulers self-elect via `scheduler_leases` and hosted-route rate
+limits share `rate_counters`, so scale-out is safe — the remaining
+per-instance caveat is the tenant TokenBucket rate limiter (plan RPM
+quotas; see `deploy/cloudrun.yaml`).
 
 ## Install-token / state-nonce expiry
 

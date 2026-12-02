@@ -49,7 +49,7 @@ from synthesizer import (
     verify_patch,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 
 def healthcheck() -> str:

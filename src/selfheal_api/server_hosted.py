@@ -143,6 +143,12 @@ class HostedStateStore:
                 owner TEXT NOT NULL,
                 expires_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS rate_counters (
+                key TEXT NOT NULL,
+                window_start INTEGER NOT NULL,
+                count INTEGER NOT NULL,
+                PRIMARY KEY (key, window_start)
+            );
             """
         )
         self._db.commit()
@@ -675,6 +681,46 @@ class HostedStateStore:
             self._db.commit()
         return row is not None and str(row[0]) == owner
 
+    def allow_rate(
+        self, key: str, limit_per_minute: int, window_seconds: int = 60
+    ) -> bool:
+        """Fixed-window rate limit shared across instances.
+
+        Atomically increments a ``rate_counters`` row for the current
+        window; returns False once ``limit_per_minute`` is exceeded.
+        Works through transaction-mode poolers because each statement is
+        self-contained. Expired windows are pruned on each call.
+        """
+        window = int(time.time() // window_seconds)
+        cutoff = window - 2
+        with self._lock:
+            self._db.execute(
+                "DELETE FROM rate_counters WHERE window_start < ?",
+                (cutoff,),
+            )
+            if self._db.dialect == "postgres":
+                upsert = (
+                    "INSERT INTO rate_counters (key, window_start, count)"
+                    " VALUES (?, ?, 1)"
+                    " ON CONFLICT (key, window_start)"
+                    " DO UPDATE SET count = rate_counters.count + 1"
+                )
+            else:
+                upsert = (
+                    "INSERT INTO rate_counters (key, window_start, count)"
+                    " VALUES (?, ?, 1)"
+                    " ON CONFLICT (key, window_start)"
+                    " DO UPDATE SET count = count + 1"
+                )
+            self._db.execute(upsert, (key, window))
+            row = self._db.execute(
+                "SELECT count FROM rate_counters"
+                " WHERE key = ? AND window_start = ?",
+                (key, window),
+            ).fetchone()
+            self._db.commit()
+        return row is not None and int(row[0]) <= limit_per_minute
+
     def ping(self) -> bool:
         try:
             with self._lock:
@@ -717,6 +763,22 @@ class _PerKeyRateLimiter:
 
 
 _RATE_LIMITER = _PerKeyRateLimiter()
+
+
+def _hosted_rate_limit_allow(
+    handler: SelfHealRequestHandler, key: str
+) -> bool:
+    """Rate-limit check shared across instances when Postgres-backed.
+
+    Uses ``HostedStateStore.allow_rate`` (DB counter) whenever the
+    server's hosted store supports it; falls back to the in-memory
+    limiter for SQLite test doubles and non-hosted servers.
+    """
+    store = getattr(getattr(handler, "server", None), "hosted_store", None)
+    allow = getattr(store, "allow_rate", None)
+    if allow is not None:
+        return bool(allow(key, _HOSTED_RATE_LIMIT_PER_MINUTE))
+    return _RATE_LIMITER.allow(key)
 
 
 def _client_ip(handler: SelfHealRequestHandler) -> str:
@@ -948,7 +1010,7 @@ def _onboarding_error(
 
 def _handle_start(handler: SelfHealRequestHandler) -> None:
     """GET /start — public onboarding entry point."""
-    if not _RATE_LIMITER.allow(f"start:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"start:{_client_ip(handler)}"):
         _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
         return
     body = """
@@ -983,7 +1045,7 @@ def _handle_install_link(handler: SelfHealRequestHandler, query: dict[str, list[
     if not _hosted_configured(handler):
         _onboarding_error(handler, HTTPStatus.SERVICE_UNAVAILABLE, "not_configured")
         return
-    if not _RATE_LIMITER.allow(f"install-link:{org_id}:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"install-link:{org_id}:{_client_ip(handler)}"):
         _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
         return
     store: HostedStateStore = handler.server.hosted_store
@@ -1004,7 +1066,7 @@ def _handle_install_link(handler: SelfHealRequestHandler, query: dict[str, list[
 def _handle_install_callback(
     handler: SelfHealRequestHandler, query: dict[str, list[str]]
 ) -> None:
-    if not _RATE_LIMITER.allow(f"install-callback:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"install-callback:{_client_ip(handler)}"):
         _onboarding_error(handler, HTTPStatus.TOO_MANY_REQUESTS, "rate_limited")
         return
     if not _hosted_configured(handler):
@@ -1127,7 +1189,7 @@ def _require_api_key(handler: SelfHealRequestHandler) -> str | None:
 
 
 def _handle_connect_exchange(handler: SelfHealRequestHandler) -> None:
-    if not _RATE_LIMITER.allow(f"connect-exchange:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"connect-exchange:{_client_ip(handler)}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     body = _read_json_body(handler)
@@ -1172,7 +1234,7 @@ def _handle_connect_rotate(handler: SelfHealRequestHandler) -> None:
     if org_id is None:
         _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
         return
-    if not _RATE_LIMITER.allow(f"connect-rotate:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"connect-rotate:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     store: HostedStateStore = handler.server.hosted_store
@@ -1198,7 +1260,7 @@ def _handle_connect_bind(handler: SelfHealRequestHandler) -> None:
     org_id = _require_api_key(handler)
     if org_id is None:
         return
-    if not _RATE_LIMITER.allow(f"connect-bind:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"connect-bind:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     body = _read_json_body(handler)
@@ -1330,7 +1392,7 @@ def _handle_billing_checkout(handler: SelfHealRequestHandler) -> None:
     org_id = _require_api_key(handler)
     if org_id is None:
         return
-    if not _RATE_LIMITER.allow(f"billing-checkout:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"billing-checkout:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if getattr(handler.server, "stripe_api", None) is None:
@@ -1382,7 +1444,7 @@ def _handle_billing_portal(handler: SelfHealRequestHandler) -> None:
     org_id = _require_api_key(handler)
     if org_id is None:
         return
-    if not _RATE_LIMITER.allow(f"billing-portal:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"billing-portal:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if getattr(handler.server, "stripe_api", None) is None:
@@ -1408,7 +1470,7 @@ def _handle_billing_upgrade(handler: SelfHealRequestHandler, query: dict[str, li
     org_id = _require_console_org(handler)
     if org_id is None:
         return
-    if not _RATE_LIMITER.allow(f"billing-upgrade:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"billing-upgrade:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if getattr(handler.server, "stripe_api", None) is None:
@@ -1433,7 +1495,7 @@ def _handle_billing_manage(handler: SelfHealRequestHandler) -> None:
     org_id = _require_console_org(handler)
     if org_id is None:
         return
-    if not _RATE_LIMITER.allow(f"billing-manage:{org_id}"):
+    if not _hosted_rate_limit_allow(handler, f"billing-manage:{org_id}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if getattr(handler.server, "stripe_api", None) is None:
@@ -1448,7 +1510,7 @@ def _handle_jobs_digest(handler: SelfHealRequestHandler) -> None:
     if not jobs_token:
         _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
         return
-    if not _RATE_LIMITER.allow(f"jobs-digest:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"jobs-digest:{_client_ip(handler)}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if not hmac.compare_digest(_bearer_token(handler), jobs_token):
@@ -1494,7 +1556,7 @@ def _handle_jobs_revert(handler: SelfHealRequestHandler) -> None:
     if not jobs_token:
         _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
         return
-    if not _RATE_LIMITER.allow(f"jobs-revert:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"jobs-revert:{_client_ip(handler)}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if not hmac.compare_digest(_bearer_token(handler), jobs_token):
@@ -1783,7 +1845,7 @@ def _handle_org_settings_patch(
     if caller_org != org_id:
         _json(handler, HTTPStatus.FORBIDDEN, {"error": "org_id mismatch"})
         return
-    if not _RATE_LIMITER.allow(f"org-settings:{caller_org}"):
+    if not _hosted_rate_limit_allow(handler, f"org-settings:{caller_org}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     body = _read_json_body(handler)
@@ -1943,7 +2005,7 @@ def _handle_jobs_spec_watch(handler: SelfHealRequestHandler) -> None:
     if not jobs_token:
         _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
         return
-    if not _RATE_LIMITER.allow(f"jobs-specwatch:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"jobs-specwatch:{_client_ip(handler)}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     if not hmac.compare_digest(_bearer_token(handler), jobs_token):
@@ -1970,7 +2032,7 @@ def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> N
     console offers a one-time key exchange: validate the key, set an
     HttpOnly SameSite=Strict cookie, and redirect to the clean URL.
     """
-    if not _RATE_LIMITER.allow(f"console-signin:{_client_ip(handler)}"):
+    if not _hosted_rate_limit_allow(handler, f"console-signin:{_client_ip(handler)}"):
         _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
         return
     org_id = handler.server.hosted_store.lookup_api_key(token)
