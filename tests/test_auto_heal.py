@@ -22,6 +22,7 @@ from selfheal_api.github_app import (
     InstallationRegistry,
     MockGitHubAppClient,
 )
+from selfheal_api.knowledge import FailureDomain, SignatureLibrary
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.notifier import MockAlertNotifier
 from selfheal_api.sandbox import SandboxError, run_isolated, scrubbed_env
@@ -169,6 +170,7 @@ def _runner(
     stores: dict[str, Any],
     auth: _FakeGitHubAuth,
     notifier: MockAlertNotifier | None = None,
+    signature_library: Any | None = None,
 ) -> HostedAutoHealRunner:
     return HostedAutoHealRunner(
         billing_store=stores["billing"],
@@ -177,6 +179,7 @@ def _runner(
         drift_ledger=stores["ledger"],
         github_auth=auth,
         notifier=notifier,
+        signature_library=signature_library,
     )
 
 
@@ -337,6 +340,120 @@ def test_runner_github_error_returns_outcome_without_pr() -> None:
     assert outcome.status == "github_error"
     assert "boom" in outcome.detail
     assert auth.clients == []
+
+
+def _seed_signature_history(
+    library: SignatureLibrary, outcome: str, count: int, issue_kinds: list[str]
+) -> None:
+    for _ in range(count):
+        library.record_outcome(
+            domain=FailureDomain.SCHEMA_DRIFT,
+            kind="",
+            surface="OrderEvent",
+            org_id="acme",
+            outcome=outcome,
+            issue_kinds=issue_kinds,
+        )
+
+
+def test_runner_records_signature_outcome() -> None:
+    stores = _stores()
+    library = SignatureLibrary(":memory:")
+    try:
+        runner = _runner(stores, _auth_with_model(), signature_library=library)
+        outcome = runner.run(_job())
+        assert outcome.status == "pr_opened"
+        sig = library.find(
+            str(FailureDomain.SCHEMA_DRIFT),
+            SignatureLibrary.kind_key(list(outcome.issue_kinds)),
+            "OrderEvent",
+        )
+        assert sig is not None
+        assert sig.occurrences == 1
+        assert sig.pr_opened == 1
+        assert sig.org_count == 1
+        assert sig.remediation_rate == 1.0
+    finally:
+        library.close()
+
+
+def test_runner_escalates_when_signature_history_is_bad() -> None:
+    # Discover the exact kind set the sandbox will diagnose.
+    probe = run_isolated(
+        {
+            "model_name": "OrderEvent",
+            "model_source": MODEL_SOURCE,
+            "drifted_payload": dict(DRIFTED_PAYLOAD),
+        },
+        timeout_seconds=60,
+    )
+    kinds = [str(k) for k in probe["issue_kinds"]]
+
+    stores = _stores()
+    library = SignatureLibrary(":memory:")
+    try:
+        _seed_signature_history(library, "escalated", 3, kinds)
+        auth = _auth_with_model()
+        runner = _runner(stores, auth, signature_library=library)
+        outcome = runner.run(_job())
+        assert outcome.status == "escalated"
+        assert "historically unreliable" in outcome.detail
+        # brake fires before any GitHub push/PR
+        assert auth.clients == []
+        sig = library.find(
+            str(FailureDomain.SCHEMA_DRIFT),
+            SignatureLibrary.kind_key(kinds),
+            "OrderEvent",
+        )
+        assert sig is not None
+        assert sig.occurrences == 4  # 3 seeded + this run
+        assert sig.escalated == 4
+    finally:
+        library.close()
+
+
+def test_runner_pr_body_includes_signature_history() -> None:
+    probe = run_isolated(
+        {
+            "model_name": "OrderEvent",
+            "model_source": MODEL_SOURCE,
+            "drifted_payload": dict(DRIFTED_PAYLOAD),
+        },
+        timeout_seconds=60,
+    )
+    kinds = [str(k) for k in probe["issue_kinds"]]
+
+    stores = _stores()
+    library = SignatureLibrary(":memory:")
+    try:
+        _seed_signature_history(library, "pr_opened", 2, kinds)
+        auth = _auth_with_model()
+        runner = _runner(stores, auth, signature_library=library)
+        outcome = runner.run(_job())
+        assert outcome.status == "pr_opened"
+        body = auth.clients[0].opened_prs[0]["body"]
+        assert "Failure Intelligence" in body
+        assert "remediation rate 100%" in body
+        assert "occurrence(s) across 1 org(s)" in body
+    finally:
+        library.close()
+
+
+def test_runner_history_lookup_failure_never_breaks_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ExplodingLibrary(SignatureLibrary):
+        def find(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("db exploded")
+
+    stores = _stores()
+    library = _ExplodingLibrary(":memory:")
+    try:
+        runner = _runner(stores, _auth_with_model(), signature_library=library)
+        outcome = runner.run(_job())
+        assert outcome.status == "pr_opened"
+    finally:
+        library.close()
 
 
 def test_runner_deduplicates_same_fingerprint() -> None:

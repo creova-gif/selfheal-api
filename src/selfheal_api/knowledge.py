@@ -164,7 +164,8 @@ class SignatureLibrary:
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
 
     @staticmethod
-    def _normalize_kind(issue_kinds: tuple[str, ...] | list[str]) -> str:
+    def kind_key(issue_kinds: tuple[str, ...] | list[str]) -> str:
+        """Canonical kind dimension: sorted unique issue kinds joined by ``+``."""
         kinds = sorted({str(k) for k in issue_kinds if str(k)})
         return "+".join(kinds) if kinds else "none"
 
@@ -190,7 +191,7 @@ class SignatureLibrary:
         signature id.
         """
         domain_s = str(domain)
-        kind_s = kind.strip() or self._normalize_kind(issue_kinds)
+        kind_s = kind.strip() or self.kind_key(issue_kinds)
         surface_s = surface.strip()
         outcome_s = str(outcome)
         sig_id = self.signature_id_for(domain_s, kind_s, surface_s)

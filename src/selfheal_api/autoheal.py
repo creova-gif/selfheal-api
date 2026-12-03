@@ -25,7 +25,11 @@ from selfheal_api.github_app import (
     InstallationRecord,
     InstallationRegistry,
 )
-from selfheal_api.knowledge import FailureDomain, SignatureLibrary
+from selfheal_api.knowledge import (
+    FailureDomain,
+    FailureSignature,
+    SignatureLibrary,
+)
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.notifier import AlertNotifier, DriftAlert
 from selfheal_api.sandbox import SandboxError, run_isolated
@@ -132,11 +136,27 @@ def _split_owner_repo(repo: str, record: InstallationRecord) -> tuple[str, str]:
     return owner, repo
 
 
+def _signature_context(sig: FailureSignature) -> str:
+    """Human-readable history line for a recurring failure signature."""
+    decided = sig.pr_opened + sig.escalated
+    rate = (
+        f"{sig.remediation_rate * 100:.0f}%"
+        if sig.remediation_rate is not None
+        else "n/a"
+    )
+    return (
+        f"Prior signature `{sig.signature_id[:12]}`: {sig.occurrences} "
+        f"occurrence(s) across {sig.org_count} org(s); "
+        f"{decided} decided outcome(s), remediation rate {rate}"
+    )
+
+
 def _format_pr_body(
     job: AutoHealJob,
     fingerprint: str,
     issue_kinds: list[str],
     result: dict[str, Any],
+    signature_context: str = "",
 ) -> str:
     kinds = ", ".join(issue_kinds) or "none"
     return (
@@ -152,6 +172,11 @@ def _format_pr_body(
         f"```typescript\n{str(result.get('zod_adapter') or '').rstrip()}\n```\n\n"
         "### OpenAPI 3.1.0 Patch\n\n"
         f"```yaml\n{str(result.get('openapi_yaml') or '').rstrip()}\n```\n"
+        + (
+            f"\n### Failure Intelligence\n\n{signature_context}\n"
+            if signature_context
+            else ""
+        )
     )
 
 
@@ -454,6 +479,27 @@ class HostedAutoHealRunner:
         issue_kinds = [str(k) for k in result.get("issue_kinds") or []]
         has_drift = bool(result.get("has_drift"))
 
+        # Failure-intelligence lookup: prior outcomes for this exact
+        # (domain, kind-set, surface) signature shape recurring failures
+        # and feeds the repeat-failure brake + PR/escalation context.
+        prior_signature: FailureSignature | None = None
+        signature_context = ""
+        if has_drift and self.signature_library is not None:
+            try:
+                prior_signature = self.signature_library.find(
+                    str(FailureDomain.SCHEMA_DRIFT),
+                    SignatureLibrary.kind_key(issue_kinds),
+                    job.model_name,
+                )
+            except Exception:  # noqa: BLE001 - history must never break runs
+                logger.exception(
+                    "signature history lookup failed org=%s model=%s",
+                    job.org_id,
+                    job.model_name,
+                )
+            if prior_signature is not None:
+                signature_context = _signature_context(prior_signature)
+
         if not has_drift:
             self.drift_ledger.record_event(
                 org_id=job.org_id,
@@ -479,6 +525,8 @@ class HostedAutoHealRunner:
                 "high-impact drift kinds require authorization: "
                 + ", ".join(sorted(unauthorized))
             )
+            if signature_context:
+                detail += f" ({signature_context})"
             self._escalate(
                 job, fingerprint, issue_kinds, model_source, model_path, detail
             )
@@ -531,6 +579,36 @@ class HostedAutoHealRunner:
                         else "patch did not modify the model"
                     )
                 )[:300]
+                if signature_context:
+                    detail += f" ({signature_context})"
+                self._escalate(
+                    job,
+                    fingerprint,
+                    issue_kinds,
+                    model_source,
+                    model_path,
+                    detail,
+                )
+                return AutoHealOutcome(
+                    status="escalated",
+                    fingerprint=fingerprint,
+                    detail=detail,
+                    issue_kinds=tuple(issue_kinds),
+                )
+
+            # Repeat-failure brake: signatures with enough decided
+            # outcomes and a poor remediation rate escalate to a human
+            # instead of burning another auto-patch cycle.
+            if (
+                prior_signature is not None
+                and prior_signature.pr_opened + prior_signature.escalated >= 3
+                and prior_signature.remediation_rate is not None
+                and prior_signature.remediation_rate < 0.5
+            ):
+                detail = (
+                    "signature historically unreliable — "
+                    + signature_context
+                )[:300]
                 self._escalate(
                     job,
                     fingerprint,
@@ -550,7 +628,9 @@ class HostedAutoHealRunner:
                 f"fix(selfheal): remediate schema drift for {job.model_name}"
             )
             pr_head = f"selfheal/{job.model_name.lower()}-{fingerprint[:12]}"
-            pr_body = _format_pr_body(job, fingerprint, issue_kinds, result)
+            pr_body = _format_pr_body(
+                job, fingerprint, issue_kinds, result, signature_context
+            )
             try:
                 self._push_remediation_branch(
                     binding, owner, repo_name, model_path, patched_source,

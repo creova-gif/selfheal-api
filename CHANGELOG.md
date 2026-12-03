@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
+### Added
+
+- **Signature-history-aware remediation** (EXP-24): `HostedAutoHealRunner` now looks up the failure signature before patching and injects prior-outcome context into escalation details and a "Failure Intelligence" section of remediation PR bodies (occurrences, distinct orgs, decided outcomes, remediation rate).
+- **Repeat-failure brake**: signatures with ≥3 decided outcomes and a remediation rate below 50% escalate to a human instead of opening another auto-patch PR — historically unreliable strategies stop consuming remediation cycles.
+- History lookups are fail-open: knowledge-store errors can never block the remediation path.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

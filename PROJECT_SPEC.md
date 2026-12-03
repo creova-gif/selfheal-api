@@ -848,6 +848,12 @@ Source: CREOVA Enterprise Product Engineering & Commercial Readiness Master Dire
 
 **Ledger addendum (2026-12-02):** EXP-22 Add · EXP-23 Add — "Autonomous Reliability Moat" direction, user-approved.
 
+### EXP-24 — Signature-history-aware remediation (2026-12-03)
+- `HostedAutoHealRunner` looks up the failure signature before patching: history context (`_signature_context`) is appended to escalation details and a "Failure Intelligence" section of auto-heal PR bodies.
+- **Repeat-failure brake**: signatures with ≥3 decided outcomes and <50% remediation rate escalate to a human instead of opening another auto-patch PR — verified-bad strategies stop burning cycles.
+- History lookups are fail-open: a knowledge-store error never blocks remediation.
+- See ADR-010 addendum.
+
 ## 16. Eng Review — Scope Record (2026-11-30)
 
 - **Target:** PROJECT_SPEC.md — expansion scope T6–T21 / EXP-6..21

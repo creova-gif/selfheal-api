@@ -1,4 +1,4 @@
-__version__ = "0.4.3"
+__version__ = "0.7.0"
 
 from selfheal_api.billing import BillingStore
 from selfheal_api.github_app import InstallationRegistry

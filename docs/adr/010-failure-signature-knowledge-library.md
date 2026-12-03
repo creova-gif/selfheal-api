@@ -44,3 +44,18 @@ contract as the drift ledger).
 - Cross-tenant aggregation is opt-in by construction: signatures
   anonymize org identity to a count; raw events retain org_id for
   tenant-scoped audit only.
+
+## Addendum — history-aware remediation (v0.7.0, EXP-24)
+
+The library is no longer write-only. Before patching, the runner looks
+up the signature for the diagnosed `(domain, kind-set, surface)` and:
+
+- appends a bounded history line to escalation details and a
+  "Failure Intelligence" section to PR bodies;
+- applies a **repeat-failure brake**: ≥3 decided outcomes with
+  `remediation_rate < 0.5` escalates to a human instead of opening
+  another auto-patch PR.
+
+Lookups are fail-open (errors logged, never block remediation). The
+brake thresholds are deliberately conservative — they only engage on
+repeated, measured failure, preserving auto-heal for novel signatures.
