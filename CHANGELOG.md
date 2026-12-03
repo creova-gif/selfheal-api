@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
 ### Added
 
 - **Failure intelligence surfaced**: `/metrics` JSON now includes `knowledge` (library stats + top signatures); Prometheus output gains `selfheal_failure_signatures`, `selfheal_signature_events_total`, `selfheal_signature_remediation_rate`, and per-signature `selfheal_signature_occurrences`/`selfheal_signature_remediation_ratio` gauges (top 20, escaped labels). `/readyz` now pings the knowledge store. The hosted console renders a **Failure Intelligence** panel — per-org signature events with domain, failure shape, issue kinds, and outcome — org-scoped so no cross-tenant leakage.
