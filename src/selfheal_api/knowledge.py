@@ -343,6 +343,40 @@ class SignatureLibrary:
             for r in rows
         ]
 
+    def list_org_events(
+        self, org_id: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Recent signature events for one org, joined with signature dims."""
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT e.event_id, e.org_id, e.repo, e.model_name,
+                       e.fingerprint, e.outcome, e.detail, e.created_at,
+                       s.domain, s.kind, s.surface
+                FROM signature_events e
+                JOIN failure_signatures s ON s.signature_id = e.signature_id
+                WHERE e.org_id = ?
+                ORDER BY e.event_id DESC LIMIT ?
+                """,
+                (org_id, limit),
+            ).fetchall()
+        return [
+            {
+                "event_id": int(r[0]),
+                "org_id": str(r[1]),
+                "repo": r[2],
+                "model_name": r[3],
+                "fingerprint": r[4],
+                "outcome": str(r[5]),
+                "detail": r[6],
+                "created_at": float(r[7]),
+                "domain": str(r[8]),
+                "kind": str(r[9]),
+                "surface": str(r[10]),
+            }
+            for r in rows
+        ]
+
     def stats(self) -> dict[str, Any]:
         """Aggregate library health for dashboards/metrics."""
         with self._lock:

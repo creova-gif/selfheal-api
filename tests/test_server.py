@@ -439,6 +439,43 @@ def test_server_stripe_github_and_metrics_routes() -> None:
         assert server.billing_store.get_subscription("org-stripe").plan == "pro"
 
 
+def test_metrics_includes_signature_knowledge() -> None:
+    from selfheal_api.knowledge import FailureDomain, SignatureOutcome
+
+    with _running_server(ServerConfig()) as (server, base_url):
+        server.signature_library.record_outcome(
+            domain=FailureDomain.SCHEMA_DRIFT,
+            kind="",
+            surface="OrderPayload",
+            org_id="org-metrics",
+            outcome=SignatureOutcome.PR_OPENED,
+            issue_kinds=("extra_field",),
+        )
+        status, _, m_json = _http_request(f"{base_url}/metrics")
+        assert status == 200
+        knowledge = m_json["knowledge"]
+        assert knowledge["stats"]["signatures"] == 1
+        assert knowledge["stats"]["pr_opened"] == 1
+        assert knowledge["stats"]["remediation_rate"] == 1.0
+        assert knowledge["top_signatures"][0]["surface"] == "OrderPayload"
+
+        req = urllib.request.Request(
+            f"{base_url}/metrics?format=prometheus", method="GET"
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            p_status = resp.status
+            p_text = resp.read().decode("utf-8")
+        assert p_status == 200
+        assert "selfheal_failure_signatures 1" in p_text
+        assert "selfheal_signature_events_total 1" in p_text
+        assert "selfheal_signature_remediation_rate 1.0" in p_text
+        assert 'surface="OrderPayload"' in p_text
+
+        r_status, _, r_json = _http_request(f"{base_url}/readyz")
+        assert r_status == 200
+        assert r_json["stores"]["knowledge"] is True
+
+
 def test_server_ledger_notifier_api_and_dashboard() -> None:
     from selfheal_api.notifier import MockAlertNotifier
 
@@ -623,6 +660,7 @@ def test_readyz_returns_ready_and_unavailable_when_closed() -> None:
             "ledger": True,
             "billing": True,
             "installations": True,
+            "knowledge": True,
         }
         assert "X-Request-Id" in headers
 
@@ -1107,6 +1145,7 @@ def test_readyz_checks_all_control_plane_stores_and_events_pagination() -> None:
             "ledger": True,
             "billing": True,
             "installations": True,
+            "knowledge": True,
         }
 
         for i in range(4):

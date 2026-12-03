@@ -462,6 +462,7 @@ class ConsoleSnapshot(BaseModel, frozen=True):
     ttr_seconds_mean: float | None = None
     watched_specs: list[dict[str, Any]] = Field(default_factory=list)
     spec_events: list[dict[str, Any]] = Field(default_factory=list)
+    signature_events: list[dict[str, Any]] = Field(default_factory=list)
     subscription_status: str = "active"
     billing_configured: bool = False
     billing_notice: str | None = None
@@ -572,6 +573,25 @@ def _render_repair_run_row(run: dict[str, Any]) -> str:
         f'<td class="mono" title="{_esc(run.get("fingerprint") or "")}">{fingerprint}</td>'
         f'<td><span class="badge {badge_class}">{status_label}</span></td>'
         f"<td>{pr_cell}</td>"
+        "</tr>"
+    )
+
+
+def _render_signature_event_row(event: dict[str, Any]) -> str:
+    ts = _fmt_ts(event.get("created_at"))
+    surface = _esc(event.get("surface") or event.get("model_name") or "—")
+    kind = _esc(event.get("kind") or "—")
+    outcome = str(event.get("outcome") or "unknown")
+    badge_class = _STATUS_BADGE_CLASS.get(outcome, "status-drifted")
+    outcome_label = _esc(outcome.replace("_", " "))
+    domain = _esc(event.get("domain") or "—")
+    return (
+        "<tr>"
+        f'<td class="mono">{ts}</td>'
+        f'<td class="mono">{domain}</td>'
+        f'<td class="mono">{surface}</td>'
+        f'<td class="mono">{kind}</td>'
+        f'<td><span class="badge {badge_class}">{outcome_label}</span></td>'
         "</tr>"
     )
 
@@ -702,6 +722,18 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
         spec_events_rows = (
             '<tr><td colspan="4" class="empty-state">'
             "No contract version changes detected yet."
+            "</td></tr>"
+        )
+
+    if snapshot.signature_events:
+        signature_rows = "\n".join(
+            _render_signature_event_row(e) for e in snapshot.signature_events
+        )
+    else:
+        signature_rows = (
+            '<tr><td colspan="5" class="empty-state">'
+            "No diagnosed failures recorded yet — signatures accumulate "
+            "as auto-heal runs complete."
             "</td></tr>"
         )
 
@@ -867,6 +899,28 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
           </thead>
           <tbody>
             {spec_events_rows}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Failure Intelligence">
+      <div class="panel-header">
+        <h2 class="panel-title">Failure Intelligence</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Timestamp</th>
+              <th scope="col">Domain</th>
+              <th scope="col">Failure Shape</th>
+              <th scope="col">Issue Kinds</th>
+              <th scope="col">Outcome</th>
+            </tr>
+          </thead>
+          <tbody>
+            {signature_rows}
           </tbody>
         </table>
       </div>

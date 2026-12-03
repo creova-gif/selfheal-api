@@ -240,6 +240,34 @@ def test_failure_signature_model() -> None:
     assert sig.remediation_rate is None
 
 
+def test_list_org_events_scoped_and_joined(library: SignatureLibrary) -> None:
+    library.record_outcome(
+        domain=FailureDomain.SCHEMA_DRIFT,
+        kind="",
+        surface="OrderEvent",
+        org_id="org-a",
+        outcome=SignatureOutcome.PR_OPENED,
+        issue_kinds=("extra_field",),
+    )
+    library.record_outcome(
+        domain=FailureDomain.RUNTIME_ERROR,
+        kind="timeout",
+        surface="ChargeAPI",
+        org_id="org-b",
+        outcome=SignatureOutcome.ESCALATED,
+    )
+    events_a = library.list_org_events("org-a")
+    assert len(events_a) == 1
+    assert events_a[0]["org_id"] == "org-a"
+    assert events_a[0]["surface"] == "OrderEvent"
+    assert events_a[0]["domain"] == "schema_drift"
+    assert events_a[0]["kind"] == "extra_field"
+    assert events_a[0]["outcome"] == "pr_opened"
+    # org-b's event does not leak into org-a's view
+    assert library.list_org_events("org-b")[0]["surface"] == "ChargeAPI"
+    assert library.list_org_events("org-c") == []
+
+
 def test_unknown_outcome_not_counted(library: SignatureLibrary) -> None:
     sig_id = library.record_outcome(
         domain=FailureDomain.SCHEMA_DRIFT,

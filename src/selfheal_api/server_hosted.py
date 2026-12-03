@@ -2105,6 +2105,9 @@ def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]
         subscription_status=sub.status,
         billing_configured=getattr(handler.server, "stripe_api", None) is not None,
         billing_notice=_BILLING_NOTICES.get(billing_notice),
+        signature_events=handler.server.signature_library.list_org_events(
+            org_id, limit=20
+        ),
     )
     _html(handler, HTTPStatus.OK, render_console_html(snap))
 

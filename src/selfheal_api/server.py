@@ -317,6 +317,7 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         jobs_token: str = "",
         email_notifier: Any | None = None,
         auto_heal_worker: AutoHealWorker | None = None,
+        signature_library: SignatureLibrary | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -335,6 +336,7 @@ class SelfHealHTTPServer(ThreadingHTTPServer):
         self.jobs_token = jobs_token
         self.email_notifier = email_notifier
         self.auto_heal_worker = auto_heal_worker
+        self.signature_library = signature_library or SignatureLibrary()
         super().__init__(server_address, RequestHandlerClass)
 
 
@@ -521,6 +523,60 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                     f"{rm.ttr_seconds_mean if rm.ttr_seconds_mean is not None else 'NaN'}",
                 ]
             )
+        try:
+            kstats = self.server.signature_library.stats()
+            lines.extend(
+                [
+                    "# HELP selfheal_failure_signatures Distinct failure signatures recorded",
+                    "# TYPE selfheal_failure_signatures gauge",
+                    f"selfheal_failure_signatures {kstats['signatures']}",
+                    "# HELP selfheal_signature_events_total Signature outcome events recorded",
+                    "# TYPE selfheal_signature_events_total counter",
+                    f"selfheal_signature_events_total {kstats['events']}",
+                    "# HELP selfheal_signature_remediation_rate "
+                    "PR-opened / decided signature outcomes",
+                    "# TYPE selfheal_signature_remediation_rate gauge",
+                    "selfheal_signature_remediation_rate "
+                    + (
+                        str(kstats["remediation_rate"])
+                        if kstats["remediation_rate"] is not None
+                        else "NaN"
+                    ),
+                ]
+            )
+            occ_lines: list[str] = []
+            rate_lines: list[str] = []
+
+            def _lbl(v: str) -> str:
+                return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+            for sig in self.server.signature_library.top_signatures(limit=20):
+                labels = (
+                    f'domain="{_lbl(sig.domain)}",kind="{_lbl(sig.kind)}",'
+                    f'surface="{_lbl(sig.surface)}"'
+                )
+                occ_lines.append(
+                    f"selfheal_signature_occurrences{{{labels}}} {sig.occurrences}"
+                )
+                rate = sig.remediation_rate
+                rate_lines.append(
+                    f"selfheal_signature_remediation_ratio{{{labels}}} "
+                    f"{rate if rate is not None else 'NaN'}"
+                )
+            if occ_lines:
+                lines.extend(
+                    [
+                        "# HELP selfheal_signature_occurrences Failure-signature occurrence count",
+                        "# TYPE selfheal_signature_occurrences gauge",
+                        *occ_lines,
+                        "# HELP selfheal_signature_remediation_ratio "
+                        "Per-signature PR-opened / decided",
+                        "# TYPE selfheal_signature_remediation_ratio gauge",
+                        *rate_lines,
+                    ]
+                )
+        except Exception:  # noqa: BLE001 - metrics must never 500
+            _logger.exception("signature metrics rollup failed")
         lines.append("")
         return "\n".join(lines)
 
@@ -552,6 +608,7 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 self.server.drift_ledger.ping()
                 and self.server.billing_store.ping()
                 and self.server.installation_registry.ping()
+                and self.server.signature_library.ping()
             )
             status = HTTPStatus.OK if healthy else HTTPStatus.SERVICE_UNAVAILABLE
             self.send_response(status.value)
@@ -584,6 +641,7 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 "ledger": self.server.drift_ledger.ping(),
                 "billing": self.server.billing_store.ping(),
                 "installations": self.server.installation_registry.ping(),
+                "knowledge": self.server.signature_library.ping(),
             }
             if all(stores.values()):
                 self._send_json(HTTPStatus.OK, {"status": "ready", "stores": stores})
@@ -649,6 +707,13 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 payload["remediation"] = compute_remediation_metrics(
                     runs, events
                 ).as_dict()
+                lib = self.server.signature_library
+                payload["knowledge"] = {
+                    "stats": lib.stats(),
+                    "top_signatures": [
+                        lib.to_dict(s) for s in lib.top_signatures(limit=10)
+                    ],
+                }
             except Exception:  # noqa: BLE001 - metrics must never 500
                 _logger.exception("remediation metrics rollup failed")
             self._send_json(HTTPStatus.OK, payload)
@@ -1356,6 +1421,7 @@ def create_server(
         jobs_token=jobs_token,
         email_notifier=email_notifier,
         auto_heal_worker=auto_heal_worker,
+        signature_library=signature_library,
     )
     if os.environ.get("SELFHEAL_DIGEST_SCHEDULER", "").strip().lower() == "inprocess":
         interval = float(

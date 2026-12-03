@@ -120,6 +120,36 @@ def test_console_matching_org_param_ok() -> None:
         assert "acme" in body
 
 
+def test_console_shows_failure_intelligence_panel() -> None:
+    from selfheal_api.knowledge import FailureDomain, SignatureOutcome
+
+    with _running_server() as (server, base):
+        api_key, _ = _seed(server)
+        server.signature_library.record_outcome(
+            domain=FailureDomain.SCHEMA_DRIFT,
+            kind="",
+            surface="OrderEvent",
+            org_id="acme",
+            outcome=SignatureOutcome.PR_OPENED,
+            issue_kinds=("extra_field",),
+        )
+        server.signature_library.record_outcome(
+            domain=FailureDomain.SCHEMA_DRIFT,
+            kind="",
+            surface="OtherModel",
+            org_id="globex",
+            outcome=SignatureOutcome.ESCALATED,
+        )
+        status, body, _ = _get(f"{base}/console", token=api_key)
+        assert status == 200
+        assert "Failure Intelligence" in body
+        assert "schema_drift" in body
+        assert "extra_field" in body
+        assert "pr opened" in body
+        # other org's signature event must not leak
+        assert "OtherModel" not in body
+
+
 def test_console_does_not_leak_other_orgs() -> None:
     with _running_server() as (server, base):
         api_key, _ = _seed(server, org="acme")
