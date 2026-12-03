@@ -25,6 +25,7 @@ from selfheal_api.github_app import (
     InstallationRecord,
     InstallationRegistry,
 )
+from selfheal_api.knowledge import FailureDomain, SignatureLibrary
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.notifier import AlertNotifier, DriftAlert
 from selfheal_api.sandbox import SandboxError, run_isolated
@@ -60,6 +61,7 @@ class AutoHealOutcome(BaseModel):
     fingerprint: str = ""
     pr_url: str | None = None
     detail: str = ""
+    issue_kinds: tuple[str, ...] = ()
 
 
 class AutoHealGitHubAuth(Protocol):
@@ -166,6 +168,7 @@ class HostedAutoHealRunner:
         github_auth: AutoHealGitHubAuth,
         notifier: AlertNotifier | None = None,
         sandbox_timeout_seconds: float | None = None,
+        signature_library: SignatureLibrary | None = None,
     ) -> None:
         self.billing_store = billing_store
         self.installation_registry = installation_registry
@@ -174,6 +177,7 @@ class HostedAutoHealRunner:
         self.github_auth = github_auth
         self.notifier = notifier
         self.sandbox_timeout_seconds = sandbox_timeout_seconds
+        self.signature_library = signature_library
         self._lock = threading.Lock()
         self._in_flight: set[tuple[str, str, str]] = set()
         self._completed_prs: dict[tuple[str, str, str], str] = {}
@@ -309,6 +313,39 @@ class HostedAutoHealRunner:
             )
 
     def run(self, job: AutoHealJob) -> AutoHealOutcome:
+        """Execute one auto-heal job and record its signature outcome."""
+        outcome = self._execute(job)
+        self._record_signature(job, outcome)
+        return outcome
+
+    def _record_signature(
+        self, job: AutoHealJob, outcome: AutoHealOutcome
+    ) -> None:
+        """Feed the failure-signature library; never breaks the job path."""
+        library = self.signature_library
+        if library is None or not outcome.fingerprint:
+            return
+        try:
+            library.record_outcome(
+                domain=FailureDomain.SCHEMA_DRIFT,
+                kind="",
+                surface=job.model_name,
+                org_id=job.org_id,
+                outcome=outcome.status,
+                repo=job.repo,
+                model_name=job.model_name,
+                fingerprint=outcome.fingerprint,
+                detail=outcome.detail,
+                issue_kinds=outcome.issue_kinds,
+            )
+        except Exception:
+            logger.exception(
+                "signature record failed org=%s model=%s",
+                job.org_id,
+                job.model_name,
+            )
+
+    def _execute(self, job: AutoHealJob) -> AutoHealOutcome:
         """Execute one auto-heal job end to end."""
         record = self.installation_registry.get_by_org(job.org_id)
         if record is None:
@@ -430,6 +467,7 @@ class HostedAutoHealRunner:
                 status="no_drift",
                 fingerprint=fingerprint,
                 detail=f"No schema drift for {job.model_name}",
+                issue_kinds=tuple(issue_kinds),
             )
 
         # EXP-18 gate 1: high-impact drift kinds need explicit org authorization.
@@ -448,6 +486,7 @@ class HostedAutoHealRunner:
                 status="escalated",
                 fingerprint=fingerprint,
                 detail=detail,
+                issue_kinds=tuple(issue_kinds),
             )
 
         dedup_key = (job.org_id, job.model_name, fingerprint)
@@ -458,12 +497,14 @@ class HostedAutoHealRunner:
                     fingerprint=fingerprint,
                     pr_url=self._completed_prs[dedup_key] or None,
                     detail="Remediation PR already opened",
+                    issue_kinds=tuple(issue_kinds),
                 )
             if dedup_key in self._in_flight:
                 return AutoHealOutcome(
                     status="deduplicated",
                     fingerprint=fingerprint,
                     detail="Remediation already in flight",
+                    issue_kinds=tuple(issue_kinds),
                 )
             in_flight_for_org = sum(
                 1 for key in self._in_flight if key[0] == job.org_id
@@ -502,6 +543,7 @@ class HostedAutoHealRunner:
                     status="escalated",
                     fingerprint=fingerprint,
                     detail=detail,
+                    issue_kinds=tuple(issue_kinds),
                 )
 
             pr_title = (
@@ -538,6 +580,7 @@ class HostedAutoHealRunner:
                     status="github_error",
                     fingerprint=fingerprint,
                     detail=str(exc)[:300],
+                    issue_kinds=tuple(issue_kinds),
                 )
             raw_url = pr_payload.get("html_url")
             pr_url = (
@@ -583,6 +626,7 @@ class HostedAutoHealRunner:
                 fingerprint=fingerprint,
                 pr_url=pr_url,
                 detail=f"Opened remediation PR for {job.model_name}",
+                issue_kinds=tuple(issue_kinds),
             )
         finally:
             with self._lock:

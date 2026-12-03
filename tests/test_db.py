@@ -18,6 +18,7 @@ from selfheal_api.db import (
     is_postgres_url,
 )
 from selfheal_api.github_app import InstallationRegistry
+from selfheal_api.knowledge import SignatureLibrary
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.server_hosted import HostedStateStore, _scheduler_lock_held
 
@@ -143,12 +144,17 @@ _PG_URL = os.environ.get("SELFHEAL_TEST_DATABASE_URL", "").strip()
 def test_all_stores_roundtrip_on_postgres() -> None:
     """Integration smoke: every control-plane store works on real Postgres."""
     stores: list[
-        DriftLedger | BillingStore | InstallationRegistry | HostedStateStore
+        DriftLedger
+        | BillingStore
+        | InstallationRegistry
+        | HostedStateStore
+        | SignatureLibrary
     ] = [
         DriftLedger(db_path=_PG_URL),
         BillingStore(db_path=_PG_URL),
         InstallationRegistry(db_path=_PG_URL),
         HostedStateStore(db_path=_PG_URL),
+        SignatureLibrary(db_path=_PG_URL),
     ]
     try:
         for store in stores:

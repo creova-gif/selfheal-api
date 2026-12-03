@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- **Failure-signature knowledge library** (`knowledge.py`, EXP-22/23): every auto-heal outcome is normalized into a cross-tenant failure signature (`sha256(domain|kind|surface)`) with outcome counters, distinct-org fan-out, and an append-only event audit — the accumulated failure-intelligence layer. `HostedAutoHealRunner` records signatures on every fingerprinted outcome; recording failures can never break remediation. Works on SQLite and Postgres via the shared `Database` wrapper. See ADR-010.
 
 ## [0.4.3] - 2026-12-02
 

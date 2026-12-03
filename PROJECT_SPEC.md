@@ -838,6 +838,16 @@ Source: CREOVA Enterprise Product Engineering & Commercial Readiness Master Dire
 
 **Ledger addendum:** EXP-15 Add · EXP-16 Add (eval only) · EXP-17 Add · EXP-18 Add · EXP-19 Add · EXP-20 Add · EXP-21 Add — all user-approved 2026-11-30.
 
+### EXP-22 — Failure taxonomy & signature library (2026-12-02)
+- `FailureDomain` taxonomy (schema_drift populated; runtime/dependency/latency/config reserved for EXP-24 incident ingestion). `SignatureLibrary` (`knowledge.py`): signatures keyed by `sha256(domain|kind|surface)`, per-signature outcome counters, distinct-org fan-out, append-only event audit. Zero-PII contract — kinds/surfaces/counts only.
+- `HostedAutoHealRunner.run()` wraps `_execute()` and records every fingerprinted outcome; library writes can never break the remediation path.
+- See ADR-010.
+
+### EXP-23 — Verified-remediation metrics (2026-12-02)
+- `FailureSignature.remediation_rate` = pr_opened / (pr_opened + escalated) — the first verified-outcome metric toward value-based pricing. `SignatureLibrary.stats()` aggregates signatures/events/pr_opened/escalated/reverted for dashboards.
+
+**Ledger addendum (2026-12-02):** EXP-22 Add · EXP-23 Add — "Autonomous Reliability Moat" direction, user-approved.
+
 ## 16. Eng Review — Scope Record (2026-11-30)
 
 - **Target:** PROJECT_SPEC.md — expansion scope T6–T21 / EXP-6..21

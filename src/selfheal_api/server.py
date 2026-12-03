@@ -40,6 +40,7 @@ from selfheal_api.github_app import (
 from selfheal_api.github_app import (
     verify_webhook_signature as verify_webhook_signature,
 )
+from selfheal_api.knowledge import SignatureLibrary
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.metrics import compute_remediation_metrics
 from selfheal_api.notifier import (
@@ -1225,6 +1226,7 @@ def create_server(
     billing_store = BillingStore(db_path=db_target)
     installation_registry = InstallationRegistry(db_path=db_target)
     hosted_store = HostedStateStore(db_path=db_target)
+    signature_library = SignatureLibrary(db_path=db_target)
     github_app_slug = os.environ.get("SELFHEAL_GITHUB_APP_SLUG", "").strip() or None
     state_secret = os.environ.get("SELFHEAL_STATE_SECRET", "")
     github_app_id = os.environ.get("SELFHEAL_GITHUB_APP_ID", "").strip()
@@ -1329,6 +1331,7 @@ def create_server(
             drift_ledger=ledger,
             github_auth=github_app_auth,
             notifier=final_notifier,
+            signature_library=signature_library,
         )
         auto_heal_worker = AutoHealWorker(auto_heal_runner)
         auto_heal_worker.start()
