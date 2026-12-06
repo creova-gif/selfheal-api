@@ -2,7 +2,7 @@
 
 Visual language follows the Datapi design system (Paper file
 "DataPI — Brand & Product Design"): Instrument Sans + IBM Plex Mono,
-paper/canvas grounds, ink text, #2348D8 accent, severity-colored status
+paper/canvas grounds, ink text, #E8930C accent, severity-colored status
 pills, and mono micro-labels.
 """
 
@@ -26,12 +26,14 @@ _FONT_LINKS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
 _DATA_PI_CSS = """
     :root {
       --paper: #ffffff;
-      --canvas: #f6f8fc;
-      --ink: #151922;
-      --muted: #515c70;
-      --rule: #dce2ea;
-      --accent: #2348d8;
-      --wash: #eef2ff;
+      --canvas: #f5f6f7;
+      --ink: #12151a;
+      --muted: #4b525b;
+      --rule: #e2e5e9;
+      --accent: #e8930c;
+      --accent-ink: #8a5a00;
+      --on-accent: #1a1206;
+      --wash: #fbf1de;
       --success: #176046;
       --warning: #8b4a0e;
       --danger: #a02b37;
@@ -57,7 +59,7 @@ _DATA_PI_CSS = """
       font-size: 0.85rem;
       font-variant-numeric: tabular-nums;
     }
-    .pr-link { color: var(--accent); text-decoration: none; }
+    .pr-link { color: var(--accent-ink); text-decoration: none; }
     .pr-link:hover { text-decoration: underline; }
     .card-value, .mono { font-variant-numeric: tabular-nums; }
 
@@ -110,7 +112,7 @@ _DATA_PI_CSS = """
     .status-ok { border-color: var(--success); color: var(--success); }
     .status-escalated { border-color: var(--danger); color: var(--danger); }
     .status-failed { border-color: var(--danger); color: var(--danger); }
-    .badge-pr { border-color: var(--accent); color: var(--accent); }
+    .badge-pr { border-color: var(--accent); color: var(--accent-ink); }
 
     .container {
       max-width: 1320px;
@@ -259,7 +261,7 @@ _DATA_PI_CSS = """
       font-weight: 600;
     }
     :focus-visible {
-      outline: 2px solid var(--accent);
+      outline: 2px solid var(--accent-ink);
       outline-offset: 2px;
     }
     .action-link {
@@ -273,7 +275,7 @@ _DATA_PI_CSS = """
       font-weight: 600;
       background: var(--paper);
     }
-    .action-link:hover { border-color: var(--accent); color: var(--accent); }
+    .action-link:hover { border-color: var(--accent); color: var(--accent-ink); }
     .filter-bar {
       display: flex;
       gap: 6px;
@@ -292,7 +294,7 @@ _DATA_PI_CSS = """
     }
     .filter-link[aria-current="page"] {
       border-color: var(--accent);
-      color: var(--accent);
+      color: var(--accent-ink);
       background: var(--wash);
       font-weight: 600;
     }
@@ -328,7 +330,7 @@ _DATA_PI_CSS = """
       padding: 8px 16px;
       border-radius: 8px;
       background: var(--accent);
-      color: #ffffff;
+      color: var(--on-accent);
       font-weight: 600;
       font-size: 12px;
       text-decoration: none;
@@ -348,18 +350,20 @@ _DATA_PI_CSS = """
     /* Dark scheme — DataPI night tokens */
     @media (prefers-color-scheme: dark) {
       :root {
-        --paper: #161c27;
-        --canvas: #0e1117;
-        --ink: #e8edf5;
-        --muted: #9aa6bb;
-        --rule: #2a3446;
-        --accent: #7b93f5;
-        --wash: #1d2740;
+        --paper: #16191e;
+        --canvas: #0d0f12;
+        --ink: #e8eaed;
+        --muted: #9aa3ad;
+        --rule: #2a2f37;
+        --accent: #f0a93b;
+        --accent-ink: #f0a93b;
+        --on-accent: #1a1206;
+        --wash: #2a2113;
         --success: #54c29b;
         --warning: #e0a458;
         --danger: #e5646e;
       }
-      .btn-primary { color: #0e1117; }
+      .btn-primary { color: var(--on-accent); }
     }
 """
 
