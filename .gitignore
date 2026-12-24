@@ -17,3 +17,7 @@ htmlcov/
 
 # Local selfheal connect output (org settings, no secrets but machine-local)
 selfheal.config.json
+
+# Agent/tooling local state
+.impeccable/
+.claude/
