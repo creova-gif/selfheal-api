@@ -23,6 +23,14 @@ _FONT_LINKS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
   />
 """
 
+_FAVICON_SVG = (
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E"
+    "%3Crect width='16' height='16' rx='3' fill='%23e8930c'/%3E"
+    "%3Ctext x='8' y='12.5' font-size='11' text-anchor='middle' "
+    "fill='%231a1206' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E"
+)
+_FAVICON_LINK = f'  <link rel="icon" href="data:image/svg+xml,{_FAVICON_SVG}" />\n'
+
 _DATA_PI_CSS = """
     :root {
       --paper: #ffffff;
@@ -168,7 +176,7 @@ _DATA_PI_CSS = """
     }
     .card-label {
       font-family: var(--font-mono);
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 600;
       letter-spacing: 0.08em;
       text-transform: uppercase;
@@ -224,7 +232,7 @@ _DATA_PI_CSS = """
       background: var(--canvas);
       color: var(--muted);
       font-family: var(--font-mono);
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 600;
       letter-spacing: 0.08em;
       text-transform: uppercase;
@@ -282,7 +290,7 @@ _DATA_PI_CSS = """
       flex-wrap: wrap;
     }
     .filter-link {
-      padding: 4px 11px;
+      padding: 6px 12px;
       border-radius: 999px;
       border: 1px solid var(--rule);
       font-family: var(--font-mono);
@@ -747,7 +755,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Datapi SelfHeal Console — {org_id}</title>
-{_FONT_LINKS}  <style>
+{_FONT_LINKS}{_FAVICON_LINK}  <style>
 {_DATA_PI_CSS}
   </style>
 </head>
@@ -759,6 +767,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <span class="brand-context">integration console · <span class="mono">{org_id}</span></span>
     </div>
     <div class="topbar-meta">
+      <a class="action-link" href="/console/signout">Sign out</a>
       <span class="badge badge-plan plan-{plan_slug}">Plan: {plan}</span>
     </div>
   </div>
@@ -803,7 +812,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Monitored Dependencies</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -824,7 +833,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Recent Drift Events</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -847,7 +856,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Remediation Proposals &amp; PR Status</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -870,7 +879,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Watched Upstream Specs</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -891,7 +900,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Contract Version Events</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -912,7 +921,7 @@ def render_console_html(snapshot: ConsoleSnapshot) -> str:
       <div class="panel-header">
         <h2 class="panel-title">Failure Intelligence</h2>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>
@@ -968,7 +977,7 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Datapi SelfHeal Drift Console — {org_id}</title>
-{_FONT_LINKS}  <style>
+{_FONT_LINKS}{_FAVICON_LINK}  <style>
 {_DATA_PI_CSS}
   </style>
 </head>
@@ -1043,7 +1052,7 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
           >OK</a>
         </nav>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0">
         <table>
           <thead>
             <tr>

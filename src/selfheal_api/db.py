@@ -106,6 +106,16 @@ class _Cursor:
         return self._db._pg_lastval()
 
 
+_PG_READ_ONLY_RE = re.compile(
+    r"^\s*(?:SELECT|WITH|VALUES|TABLE|EXPLAIN|SHOW)\b", re.IGNORECASE
+)
+
+
+def _is_read_only(sql: str) -> bool:
+    """True for statements that cannot mutate data (SELECT, WITH ... SELECT, ...)."""
+    return _PG_READ_ONLY_RE.match(sql) is not None
+
+
 class Database:
     """Connection wrapper unifying sqlite3 and psycopg3 semantics.
 
@@ -116,8 +126,10 @@ class Database:
 
     def __init__(self, target: str | Path) -> None:
         resolved = str(target)
+        self._pg_url = resolved
         self._pg_error: type[BaseException] | None = None
         self.error_exc: tuple[type[BaseException], ...] = (sqlite3.Error,)
+        self._pg_txn_idle: Any = None
         if is_postgres_url(resolved):
             self.dialect = "postgres"
             self._conn = self._connect_postgres(resolved)
@@ -146,41 +158,107 @@ class Database:
             ) from exc
         self._pg_error = psycopg.Error
         self.error_exc = (psycopg.Error,)
+        self._pg_txn_idle = psycopg.pq.TransactionStatus.IDLE
+        return self._pg_open(url)
+
+    @staticmethod
+    def _pg_open(url: str) -> Any:
+        import psycopg
+
         return psycopg.connect(url, connect_timeout=10)
+
+    def _pg_reconnect(self) -> None:
+        """Replace a dead Postgres connection (Neon drops idle sessions)."""
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        self._conn = self._pg_open(self._pg_url)
 
     # --- cursor helpers ---
 
+    def _conn_execute(self, sql: str, params: Any) -> Any:
+        """Run one statement, reconnecting once if the PG session died."""
+        try:
+            return self._conn.execute(sql, params)
+        except Exception as exc:
+            if self.dialect != "postgres" or not self._pg_conn_dead(exc):
+                raise
+            self._pg_reconnect()
+            return self._conn.execute(sql, params)
+
+    def _pg_conn_dead(self, exc: BaseException) -> bool:
+        err = self._pg_error
+        if err is None or not isinstance(exc, err):
+            return False
+        try:
+            import psycopg
+        except ImportError:
+            return False
+        return isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError))
+
     def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> _Cursor:
         if self.dialect == "postgres":
-            return _Cursor(
-                self,
-                self._conn.execute(_translate_sql(_rewrite_pg(sql)), params),
+            rewritten = _translate_sql(_rewrite_pg(sql))
+            # psycopg defaults to autocommit=False: a bare SELECT leaves the
+            # connection "idle in transaction" until the next commit(), and
+            # poolers (Neon) kill the session on their
+            # idle_in_transaction_session_timeout. When the statement opens
+            # a fresh transaction and is read-only, roll it back immediately
+            # — pending writes are untouched because their transaction was
+            # already INTRANS before this statement ran.
+            if self._conn.closed:
+                self._pg_reconnect()
+            txn_idle = (
+                self._conn.info.transaction_status == self._pg_txn_idle
             )
+            cursor = _Cursor(self, self._conn_execute(rewritten, params))
+            if txn_idle and _is_read_only(sql):
+                self._conn.rollback()
+            return cursor
         return _Cursor(self, self._conn.execute(sql, params))
 
     def executemany(
         self, sql: str, seq: Iterable[Sequence[Any]]
     ) -> _Cursor:
         if self.dialect == "postgres":
-            return _Cursor(
-                self,
-                self._conn.executemany(
-                    _translate_sql(_rewrite_pg(sql)), seq
-                ),
-            )
+            rewritten = _translate_sql(_rewrite_pg(sql))
+            if self._conn.closed:
+                self._pg_reconnect()
+            try:
+                raw = self._conn.executemany(rewritten, seq)
+            except Exception as exc:
+                if not self._pg_conn_dead(exc):
+                    raise
+                self._pg_reconnect()
+                raw = self._conn.executemany(rewritten, seq)
+            return _Cursor(self, raw)
         return _Cursor(self, self._conn.executemany(sql, seq))
 
     def executescript(self, script: str) -> None:
         if self.dialect == "sqlite":
             self._conn.executescript(script)
             return
+        if self._conn.closed:
+            self._pg_reconnect()
         for stmt in _split_script(script):
             self._conn.execute(_translate_sql(_rewrite_pg(stmt)))
+        # sqlite executescript commits implicitly; mirror that so schema
+        # setup is durable even when callers don't commit() afterwards.
+        self._conn.commit()
 
     def commit(self) -> None:
+        if self.dialect == "postgres" and self._conn.closed:
+            # Nothing to commit on a dead session — the writes it held are
+            # already lost; reconnect so the next statement succeeds.
+            self._pg_reconnect()
+            return
         self._conn.commit()
 
     def rollback(self) -> None:
+        if self.dialect == "postgres" and self._conn.closed:
+            self._pg_reconnect()
+            return
         self._conn.rollback()
 
     def close(self) -> None:

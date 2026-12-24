@@ -358,6 +358,24 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         return verify_webhook_signature(secret, org_id.encode("utf-8"), sig_hdr)
 
     def _authorize_tenant_read(self, org_id: str) -> bool:
+        hosted_mode = bool(
+            getattr(self.server, "github_app_slug", None)
+            and getattr(self.server, "state_secret", "")
+        )
+        if hosted_mode:
+            # Hosted multi-tenant mode: org telemetry is never anonymous.
+            # Accept a console credential (shk_* bearer or session cookie)
+            # for this org, or the server read secret for operators.
+            caller = server_hosted.resolve_console_org(self)
+            if caller is not None and caller.lower() == org_id.lower():
+                return True
+            server_secret = (
+                self.server.config.api_secret or self.server.config.webhook_secret
+            )
+            return bool(
+                server_secret
+                and self._verify_read_secret(server_secret, org_id)
+            )
         is_multi_tenant = (
             len(self.server.config.tenants) > 0
             or not self.server.config.allow_unregistered_tenants
@@ -871,9 +889,25 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         if path == "/dashboard":
             org_id = self._query_org_id(query)
             if not self._authorize_tenant_read(org_id):
-                self._send_json(
-                    HTTPStatus.UNAUTHORIZED, {"error": "unauthorized tenant read"}
-                )
+                if "text/html" in (self.headers.get("Accept") or ""):
+                    self._send_html(
+                        HTTPStatus.UNAUTHORIZED,
+                        "<!doctype html><html lang=\"en\"><head>"
+                        "<meta charset=\"utf-8\">"
+                        "<meta name=\"viewport\" content=\"width=device-width,"
+                        " initial-scale=1\"><title>Sign in — SelfHeal</title>"
+                        "</head><body><main>"
+                        "<h1>Sign in required</h1>"
+                        "<p>This console needs an organization credential. "
+                        "Sign in at <a href=\"/console\">/console</a> with your "
+                        "<code>shk_*</code> API key, then reload this page.</p>"
+                        "</main></body></html>",
+                    )
+                else:
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"error": "unauthorized tenant read"},
+                    )
                 return
             status_vals = query.get("status")
             status_filter = (

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 from selfheal_api.billing import StripeAPIError
 from selfheal_api.dashboard import (
     _DATA_PI_CSS,
+    _FAVICON_LINK,
     _FONT_LINKS,
     ConsoleSnapshot,
     render_console_html,
@@ -890,14 +891,22 @@ def _console_session_org(handler: SelfHealRequestHandler) -> str | None:
     return org_id
 
 
-def _require_console_org(handler: SelfHealRequestHandler) -> str | None:
-    """Console auth: ``shk_*`` bearer OR a valid console-session cookie."""
+def resolve_console_org(handler: SelfHealRequestHandler) -> str | None:
+    """Return the authenticated console org, or None — never sends a response.
+
+    Accepts an ``shk_*`` bearer key or a valid console-session cookie.
+    """
     token = _bearer_token(handler)
     if token:
         org_id = handler.server.hosted_store.lookup_api_key(token)
         if org_id is not None:
             return org_id
-    org_id = _console_session_org(handler)
+    return _console_session_org(handler)
+
+
+def _require_console_org(handler: SelfHealRequestHandler) -> str | None:
+    """Console auth: ``shk_*`` bearer OR a valid console-session cookie."""
+    org_id = resolve_console_org(handler)
     if org_id is None:
         _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
         return None
@@ -923,7 +932,7 @@ def _onboarding_page(title: str, body_html: str) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} — SelfHeal</title>
-{_FONT_LINKS}  <style>
+{_FONT_LINKS}{_FAVICON_LINK}  <style>
 {_DATA_PI_CSS}
   .ob-wrap {{ max-width: 560px; margin: 0 auto; padding: 3rem 1.25rem; }}
   .ob-eyebrow {{
@@ -931,7 +940,14 @@ def _onboarding_page(title: str, body_html: str) -> str:
     font-size: 11px;
     letter-spacing: .14em;
     text-transform: uppercase;
-    color: var(--accent);
+    color: var(--accent-ink);
+  }}
+  .ob-label {{
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: .35rem;
   }}
   .ob-card {{
     background: var(--paper);
@@ -983,14 +999,18 @@ def _onboarding_page(title: str, body_html: str) -> str:
     display: none;
   }}
   .ob-note {{ font-size: .85rem; color: var(--muted); }}
+  .ob-form {{ flex-wrap: wrap; }}
+  .ob-form .ob-label {{ flex-basis: 100%; }}
+  .ob-form input {{ min-width: 0; }}
 </style></head><body>
-<div class="ob-wrap">
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<main id="main-content" class="ob-wrap">
   <div class="ob-eyebrow">SelfHeal · Onboarding</div>
   <h1 class="page-title">{html.escape(title)}</h1>
   <div class="ob-card">
 {body_html}
   </div>
-</div>
+</main>
 </body></html>"""
 
 
@@ -1026,7 +1046,8 @@ install to get your org API key and console access.</li>
 <p class="ob-note">Requires <code>pip install datapi-selfheal</code> for the CLI.
 Free plan includes 30 requests/min and 10 model generations.</p>
 <form class="ob-form" method="get" action="/install/link">
-  <input name="org_id" required maxlength="128"
+  <label class="ob-label" for="org-id">GitHub organization or username</label>
+  <input id="org-id" name="org_id" required maxlength="128"
     pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
     placeholder="github-org-or-username" autocomplete="off">
   <button type="submit">Continue to GitHub</button>
@@ -1930,8 +1951,8 @@ one-time install token (valid 10 minutes), then run:</p>
 <p><code>{connect_cmd}</code></p>
 <p class="ob-note">The CLI exchanges the token for your org API key
 (<code>shk_*</code>), links this repo, and prints your console sign-in URL.</p>
-<div class="ob-token" id="token"></div>
-<p><button class="btn" id="copy" type="button">Copy token</button></p>
+<div class="ob-token" id="token" role="status" aria-live="polite"></div>
+<p aria-live="polite"><button class="btn" id="copy" type="button">Copy token</button></p>
 <p class="ob-note" id="manual" hidden>Token: <code id="tokval"></code></p>
 <noscript><p class="ob-note" style="color:var(--danger)">JavaScript is
 disabled — the token is in this page's URL fragment. Copy everything after
@@ -2057,19 +2078,60 @@ def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> N
     handler.end_headers()
 
 
+def _handle_console_signout(handler: SelfHealRequestHandler) -> None:
+    """GET /console/signout — clear the console-session cookie."""
+    base = getattr(handler.server, "public_base_url", "") or ""
+    secure_attr = "; Secure" if base.startswith("https://") else ""
+    handler.send_response(HTTPStatus.FOUND.value)
+    handler.send_header("Location", "/console")
+    handler.send_header(
+        "Set-Cookie",
+        f"{_CONSOLE_COOKIE}=; Path=/; HttpOnly; SameSite=Strict;"
+        f" Max-Age=0{secure_attr}",
+    )
+    handler.send_header("X-Request-Id", handler._get_request_id())
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+
+
 def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]) -> None:
     """GET /console — per-org integration health console (EXP-15).
 
     Authenticated by ``shk_*`` bearer key or a console-session cookie;
     the credential's org is authoritative. An optional ``org_id`` query
-    param must match (else 403).
+    param must match (else 403). Browsers without credentials get a
+    sign-in page instead of a bare JSON 401.
     """
-    org_id = _require_console_org(handler)
+    org_id = resolve_console_org(handler)
     if org_id is None:
+        if _wants_html(handler):
+            body = """
+<p style="margin-top:0">Sign in with your organization API key
+(<code>shk_*</code>) to view integration health, drift events, and
+remediation proposals.</p>
+<p class="ob-note">Your key is exchanged for a signed session cookie and is
+never stored by this page. New here? <a href="/start">Set up SelfHeal</a>
+first — the install flow prints your key and console link.</p>
+<form class="ob-form" method="get" action="/console">
+  <label class="ob-label" for="console-key">API key</label>
+  <input id="console-key" name="key" type="password" required
+    autocomplete="off" spellcheck="false"
+    placeholder="shk_…">
+  <button type="submit">Sign in</button>
+</form>"""
+            _html(
+                handler,
+                HTTPStatus.UNAUTHORIZED,
+                _onboarding_page("Console sign-in", body),
+            )
+        else:
+            _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
         return
     requested = query.get("org_id")
     if requested and requested[0].strip() and requested[0].strip() != org_id:
-        _json(handler, HTTPStatus.FORBIDDEN, {"error": "org_mismatch"})
+        _onboarding_error(
+            handler, HTTPStatus.FORBIDDEN, "org_mismatch"
+        )
         return
 
     store = handler.server.hosted_store
@@ -2119,6 +2181,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
     query = urllib.parse.parse_qs(parsed.query)
     method = handler.command
 
+    if method == "GET" and path == "/":
+        _redirect(handler, "/start")
+        return True
     if method == "GET" and path == "/start":
         _handle_start(handler)
         return True
@@ -2130,6 +2195,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "GET" and path == "/install/done":
         _handle_install_done(handler)
+        return True
+    if method == "GET" and path == "/console/signout":
+        _handle_console_signout(handler)
         return True
     if method == "GET" and path in {"/console", "/console/"}:
         key_vals = query.get("key")

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23e8930c'/%3E%3Ctext x='8' y='12' font-size='10' text-anchor='middle' fill='%231a1206' font-family='monospace' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E">
 <title>Datapi SelfHeal — Verified API Maintenance</title>
 <meta name="description" content="Detect third-party API drift, identify affected code, and open verified draft pull requests automatically. Zero-PII by design.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -24,11 +25,11 @@
 
   /* Top bar — paper ground, rule hairline */
   header { background: var(--paper); border-bottom: 1px solid var(--rule); }
-  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; max-width: 1100px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 28px; max-width: 1100px; margin: 0 auto; }
   .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
   .brand span { color: var(--accent-ink); }
   nav { display: flex; align-items: center; gap: 22px; }
-  nav a { color: var(--muted); font-size: 12px; text-decoration: none; }
+  nav a { color: var(--muted); font-size: 12px; text-decoration: none; padding: 6px 4px; }
   nav a:hover { color: var(--ink); }
   .btn { display: inline-block; background: var(--accent); color: var(--on-accent); font-weight: 600;
          font-size: 12px; padding: 8px 15px; border-radius: 8px; text-decoration: none; }
@@ -52,16 +53,16 @@
   /* Lifecycle pills — mono micro type, colored hairlines */
   .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 26px; }
   .flow .pill { border-radius: 999px; border: 1px solid var(--rule); padding: 4px 11px;
-                font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+                font-family: var(--font-mono); font-size: 11px; font-weight: 600;
                 letter-spacing: 0.06em; color: var(--muted); }
   .flow .pill.accent { border-color: var(--accent); color: var(--accent-ink); }
   .flow .pill.warn { border-color: var(--warning); color: var(--warning); }
   .flow .pill.ok { border-color: var(--success); color: var(--success); }
   .flow .pill.approve { border: 1.5px dashed var(--ink); color: var(--ink); }
-  .flow .arrow { color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+  .flow .arrow { color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
 
   section { padding: 56px 0 8px; }
-  .section-label { font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+  .section-label { font-family: var(--font-mono); font-size: 11px; font-weight: 600;
                    letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; }
   h2 { font-size: 28px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 24px; }
 
@@ -76,7 +77,7 @@
   .try-card p { margin: 10px 0; color: var(--muted); font-size: 13px; }
   .try-card code { background: var(--canvas); border: 1px solid var(--rule); border-radius: 6px;
                    padding: 3px 9px; font-size: 12.5px; color: var(--ink); }
-  .try-card .step-num { font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+  .try-card .step-num { font-family: var(--font-mono); font-size: 11px; font-weight: 600;
                         letter-spacing: 0.08em; color: var(--accent-ink); text-transform: uppercase; }
 
   .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
@@ -92,7 +93,13 @@
                  color: var(--muted); font-size: 12px; }
   footer a { color: var(--accent-ink); text-decoration: none; }
 
-  @media (max-width: 640px) { .hero h1 { font-size: 32px; } nav { display: none; } }
+  .skip { position: absolute; left: -9999px; top: 0; }
+  .skip:focus { position: static; display: inline-block; margin: 8px 16px;
+                padding: 8px 14px; background: var(--ink); color: var(--paper);
+                border-radius: 8px; text-decoration: none; font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+
+  @media (max-width: 640px) { .hero h1 { font-size: 32px; } }
   @media (prefers-color-scheme: dark) {
     :root {
       --paper: #16191e; --canvas: #0d0f12; --ink: #e8eaed; --muted: #9aa3ad;
@@ -105,9 +112,10 @@
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header><div class="topbar">
   <div class="brand">datapi <span>selfheal</span></div>
-  <nav>
+  <nav aria-label="Primary">
     <a href="https://github.com/creova-gif/selfheal-api">GitHub</a>
     <a href="https://github.com/creova-gif/selfheal-api#demo">Demo</a>
     <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs">Docs</a>
@@ -115,6 +123,7 @@
   </nav>
 </div></header>
 
+<main id="main">
 <div class="wrap">
 <div class="hero-card hero">
   <div class="eyebrow">Verified API Maintenance</div>
@@ -172,6 +181,7 @@
   </div>
   <p class="price-note">Pricing hypotheses — see <a href="https://github.com/creova-gif/selfheal-api/blob/main/docs/commercial/pricing.md">docs/commercial/pricing.md</a>.</p>
 </div></section>
+</main>
 
 <footer><div class="wrap">
   <span>Datapi SelfHeal · MIT licensed</span>

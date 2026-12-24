@@ -328,3 +328,107 @@ def test_install_callback_github_api_failure_is_retryable() -> None:
         )
         status, _, _ = _get(_callback_url(base, "acme"))
         assert status == 502
+
+
+def test_root_redirects_to_start() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (_, base):
+        status, headers, _ = _get(f"{base}/")
+        assert status == 302
+        assert headers["Location"] == "/start"
+
+
+def test_console_signin_page_for_browsers() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, body = _get(
+            f"{base}/console", headers={"Accept": "text/html"}
+        )
+        assert status == 401
+        text = body.decode("utf-8")
+        assert 'action="/console"' in text
+        assert 'name="key"' in text
+        assert "shk_" in text
+
+
+def test_console_signin_page_links_to_start() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, body = _get(
+            f"{base}/console", headers={"Accept": "text/html"}
+        )
+        assert status == 401
+        assert 'href="/start"' in body.decode("utf-8")
+
+
+def test_console_signout_clears_cookie() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        _key_id, api_key = server.hosted_store.issue_api_key("acme")
+        status, headers, _ = _get(f"{base}/console?key={api_key}")
+        assert status == 302
+        status, headers, _ = _get(f"{base}/console/signout")
+        assert status == 302
+        assert headers["Location"] == "/console"
+        assert "Max-Age=0" in headers["Set-Cookie"]
+
+
+def _console_cookie_for(server: SelfHealHTTPServer, base: str, org: str) -> str:
+    _key_id, api_key = server.hosted_store.issue_api_key(org)
+    status, headers, _ = _get(f"{base}/console?key={api_key}")
+    assert status == 302
+    return headers["Set-Cookie"].split(";", 1)[0]
+
+
+def test_hosted_dashboard_requires_console_auth() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, _ = _get(f"{base}/dashboard?org_id=acme")
+        assert status == 401
+        cookie = _console_cookie_for(server, base, "acme")
+        status, _, body = _get(
+            f"{base}/dashboard?org_id=acme",
+            headers={"Cookie": cookie},
+        )
+        assert status == 200
+        assert b"acme" in body
+
+
+def test_hosted_dashboard_rejects_wrong_org() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        cookie = _console_cookie_for(server, base, "acme")
+        status, _, _ = _get(
+            f"{base}/dashboard?org_id=other-org",
+            headers={"Cookie": cookie},
+        )
+        # 401, not 403 — a credential for a different org must not learn
+        # whether the requested org exists.
+        assert status == 401
+
+
+def test_hosted_events_api_requires_console_auth() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, _ = _get(f"{base}/api/v1/events?org_id=acme")
+        assert status == 401
+        cookie = _console_cookie_for(server, base, "acme")
+        status, _, _ = _get(
+            f"{base}/api/v1/events?org_id=acme",
+            headers={"Cookie": cookie},
+        )
+        assert status == 200
+
+
+def test_self_hosted_dashboard_stays_open() -> None:
+    """Without hosted config, single-tenant mode keeps open reads."""
+    config = ServerConfig()
+    with _running_server(config) as (_, base):
+        status, _, _ = _get(f"{base}/dashboard?org_id=org-dash")
+        assert status == 200
