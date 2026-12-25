@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Runtime incident ingestion** (`POST /webhooks/incidents`, EXP-29 / moat-plan EXP-24): normalized outage and ticket reports (generic, Sentry, Datadog, PagerDuty) are authenticated like drift webhooks, deterministically classified into the failure taxonomy (`runtime_error`, `dependency`, `latency`, `config`, `schema_drift`), and recorded into the failure-signature library with occurrence weighting — raw messages are never stored. Incidents carrying `model` + `payload` are offered to the auto-heal worker, which re-verifies drift and enforces every customer limit (opt-in, kill switch, allowed kinds, quotas, dedup, repeat-failure brake) before any draft PR. See ADR-011.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

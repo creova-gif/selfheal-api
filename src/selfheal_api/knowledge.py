@@ -26,9 +26,9 @@ from selfheal_api.db import Database
 
 
 class FailureDomain(StrEnum):
-    """Top-level failure taxonomy (EXP-22). Schema drift is the only
-    populated domain today; runtime/dependency/latency/config arrive
-    with incident ingestion (EXP-24)."""
+    """Top-level failure taxonomy (EXP-22). ``schema_drift`` is populated
+    by the drift pipeline; ``runtime_error``/``dependency``/``latency``/
+    ``config`` are populated by incident ingestion (EXP-29)."""
 
     SCHEMA_DRIFT = "schema_drift"
     RUNTIME_ERROR = "runtime_error"
@@ -48,6 +48,7 @@ class SignatureOutcome(StrEnum):
     SANDBOX_ERROR = "sandbox_error"
     DEDUPLICATED = "deduplicated"
     REVERTED = "reverted"
+    INGESTED = "ingested"
 
 
 # Outcomes that increment a dedicated counter column on the signature.
@@ -183,17 +184,20 @@ class SignatureLibrary:
         detail: str = "",
         issue_kinds: tuple[str, ...] | list[str] = (),
         created_at: float | None = None,
+        occurrences: int = 1,
     ) -> str:
         """Record one diagnosis outcome against its signature.
 
         ``kind`` defaults to the joined issue-kind set when
-        ``issue_kinds`` is provided and ``kind`` is empty. Returns the
-        signature id.
+        ``issue_kinds`` is provided and ``kind`` is empty. ``occurrences``
+        weights the signature counter for batched reports (incident
+        ingestion). Returns the signature id.
         """
         domain_s = str(domain)
         kind_s = kind.strip() or self.kind_key(issue_kinds)
         surface_s = surface.strip()
         outcome_s = str(outcome)
+        weight = max(1, min(int(occurrences), 10_000))
         sig_id = self.signature_id_for(domain_s, kind_s, surface_s)
         now = time.time() if created_at is None else created_at
 
@@ -210,12 +214,12 @@ class SignatureLibrary:
                 INSERT INTO failure_signatures (
                     signature_id, domain, kind, surface,
                     occurrences, first_seen_at, last_seen_at
-                ) VALUES (?, ?, ?, ?, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (signature_id) DO UPDATE SET
-                    occurrences = failure_signatures.occurrences + 1,
+                    occurrences = failure_signatures.occurrences + excluded.occurrences,
                     last_seen_at = excluded.last_seen_at
                 """,
-                (sig_id, domain_s, kind_s, surface_s, now, now),
+                (sig_id, domain_s, kind_s, surface_s, weight, now, now),
             )
             if counter_col is not None:
                 self._db.execute(

@@ -839,7 +839,7 @@ Source: CREOVA Enterprise Product Engineering & Commercial Readiness Master Dire
 **Ledger addendum:** EXP-15 Add · EXP-16 Add (eval only) · EXP-17 Add · EXP-18 Add · EXP-19 Add · EXP-20 Add · EXP-21 Add — all user-approved 2026-11-30.
 
 ### EXP-22 — Failure taxonomy & signature library (2026-12-02)
-- `FailureDomain` taxonomy (schema_drift populated; runtime/dependency/latency/config reserved for EXP-24 incident ingestion). `SignatureLibrary` (`knowledge.py`): signatures keyed by `sha256(domain|kind|surface)`, per-signature outcome counters, distinct-org fan-out, append-only event audit. Zero-PII contract — kinds/surfaces/counts only.
+- `FailureDomain` taxonomy (schema_drift + runtime_error/dependency/latency/config populated via EXP-29 incident ingestion). `SignatureLibrary` (`knowledge.py`): signatures keyed by `sha256(domain|kind|surface)`, per-signature outcome counters, distinct-org fan-out, append-only event audit. Zero-PII contract — kinds/surfaces/counts only.
 - `HostedAutoHealRunner.run()` wraps `_execute()` and records every fingerprinted outcome; library writes can never break the remediation path.
 - See ADR-010.
 
@@ -853,6 +853,13 @@ Source: CREOVA Enterprise Product Engineering & Commercial Readiness Master Dire
 - **Repeat-failure brake**: signatures with ≥3 decided outcomes and <50% remediation rate escalate to a human instead of opening another auto-patch PR — verified-bad strategies stop burning cycles.
 - History lookups are fail-open: a knowledge-store error never blocks remediation.
 - See ADR-010 addendum.
+
+### EXP-29 — Runtime incident ingestion (2026-12-24; moat-plan EXP-24)
+- `POST /webhooks/incidents` (`incidents.py`): normalized outage/ticket reports (generic/Sentry/Datadog/PagerDuty) authenticated identically to `/webhooks/drift` (org header + HMAC, tenant rate limit).
+- `classify_incident()` — deterministic ordered rules map reports to `FailureDomain` + coarse kind before any AI reasoning; unmatched → `runtime_error/exception`.
+- Learning: every accepted incident records `SignatureOutcome.INGESTED` into `SignatureLibrary` with `occurrences=count` weighting; raw messages never stored (sha256 fingerprint + bounded detail only).
+- Auto-patch: only `model`+`payload` incidents reach `AutoHealWorker.maybe_enqueue`; the pipeline re-verifies drift and enforces all customer limits (opt-in, kill switch, allowed kinds, quotas, dedup, repeat-failure brake). Incidents without a reproducing payload can never patch.
+- See ADR-011.
 
 ## 16. Eng Review — Scope Record (2026-11-30)
 

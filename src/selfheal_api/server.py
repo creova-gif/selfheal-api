@@ -40,7 +40,12 @@ from selfheal_api.github_app import (
 from selfheal_api.github_app import (
     verify_webhook_signature as verify_webhook_signature,
 )
-from selfheal_api.knowledge import SignatureLibrary
+from selfheal_api.incidents import (
+    IncidentWebhookRequest,
+    classify_incident,
+    incident_fingerprint,
+)
+from selfheal_api.knowledge import SignatureLibrary, SignatureOutcome
 from selfheal_api.ledger import DriftLedger
 from selfheal_api.metrics import compute_remediation_metrics
 from selfheal_api.notifier import (
@@ -693,6 +698,9 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                     "/api/v1/summary": {"get": {"summary": "Tenant drift summary"}},
                     "/dashboard": {"get": {"summary": "Self-contained HTML Drift Console"}},
                     "/webhooks/drift": {"post": {"summary": "Ingest drift payload"}},
+                    "/webhooks/incidents": {
+                        "post": {"summary": "Ingest runtime incident report"}
+                    },
                     "/webhooks/stripe": {"post": {"summary": "Stripe billing webhook"}},
                     "/webhooks/github": {"post": {"summary": "GitHub App webhook"}},
                 },
@@ -954,6 +962,9 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/webhooks/drift":
             self._handle_drift_webhook()
+            return
+        if path == "/webhooks/incidents":
+            self._handle_incident_webhook()
             return
         if path == "/webhooks/stripe":
             self._handle_stripe_webhook_route()
@@ -1275,6 +1286,157 @@ class SelfHealRequestHandler(BaseHTTPRequestHandler):
                 "deduplicated": not is_new,
                 "issues": [issue.model_dump(mode="json") for issue in report.issues],
                 "zod_adapter": zod_adapter,
+            },
+        )
+
+    def _handle_incident_webhook(self) -> None:
+        """POST /webhooks/incidents — EXP-24 runtime incident ingestion.
+
+        Same auth contract as ``/webhooks/drift``: ``X-SelfHeal-Org`` plus
+        an HMAC signature over the raw body. Incidents are normalized into
+        the failure-signature library; when the report carries ``model`` +
+        ``payload`` for a bound repo, the payload is offered to the
+        auto-heal worker, which re-verifies drift and enforces all policy
+        gates (opt-in, kill switch, allowed kinds, quotas, repeat-failure
+        brake) before any PR can be opened.
+        """
+        org_id_raw = self.headers.get("X-SelfHeal-Org", "").strip()
+        if not org_id_raw or not _ORG_ID_RE.match(org_id_raw):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "missing or invalid X-SelfHeal-Org header"},
+            )
+            return
+
+        raw_body = self._read_body()
+        if raw_body is None:
+            return
+
+        existing_tenant = self.server.registry.get_tenant(org_id_raw)
+        if existing_tenant is None and not self.server.config.allow_unregistered_tenants:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": f"unknown organization: {org_id_raw}"},
+            )
+            return
+
+        expected_secret = (
+            existing_tenant.config.webhook_secret
+            if existing_tenant is not None
+            else self.server.config.webhook_secret
+        )
+        if expected_secret:
+            sig_header = (
+                self.headers.get("X-Hub-Signature-256")
+                or self.headers.get("X-SelfHeal-Signature")
+                or ""
+            )
+            if not verify_webhook_signature(expected_secret, raw_body, sig_header):
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "invalid or missing webhook signature"},
+                )
+                return
+
+        tenant = self.server.registry.get_or_create(org_id_raw)
+        if tenant is None:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE
+                if self.server.config.allow_unregistered_tenants
+                else HTTPStatus.FORBIDDEN,
+                {"error": "tenant unavailable"},
+            )
+            return
+
+        self._sync_tenant_limits(org_id_raw, tenant=tenant)
+
+        if not tenant.rate_limiter.allow():
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "rate limit exceeded"},
+                extra_headers={"Retry-After": "60"},
+            )
+            return
+
+        try:
+            parsed_json = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "invalid JSON request body"}
+            )
+            return
+        if not isinstance(parsed_json, dict):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "request body must be a JSON object"}
+            )
+            return
+        try:
+            req = IncidentWebhookRequest.model_validate(parsed_json)
+        except ValidationError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid incident schema", "details": exc.errors()},
+            )
+            return
+
+        classification = classify_incident(req)
+        fingerprint = incident_fingerprint(req)
+        detail = (
+            f"source={req.source} level={req.level} count={req.count}"
+            + (f" env={req.environment}" if req.environment else "")
+        )
+        try:
+            sig_id = self.server.signature_library.record_outcome(
+                domain=classification.domain,
+                kind=classification.kind,
+                surface=classification.surface,
+                org_id=org_id_raw,
+                outcome=SignatureOutcome.INGESTED,
+                model_name=req.model,
+                fingerprint=fingerprint,
+                detail=detail,
+                occurrences=req.count,
+                created_at=req.occurred_at,
+            )
+        except Exception:
+            _logger.exception(
+                "incident_ingest_failed org_id=%s fingerprint=%s",
+                org_id_raw,
+                fingerprint,
+            )
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "internal server error"},
+            )
+            return
+
+        auto_heal_queued = False
+        if req.model and req.payload is not None:
+            auto_heal_queued = self._try_enqueue_auto_heal(
+                org_id_raw, req.model, dict(req.payload)
+            )
+
+        _logger.info(
+            "incident_webhook org_id=%s domain=%s kind=%s surface=%s "
+            "signature=%s auto_heal=%s",
+            org_id_raw,
+            classification.domain,
+            classification.kind,
+            classification.surface,
+            sig_id,
+            auto_heal_queued,
+        )
+        self._send_json(
+            HTTPStatus.ACCEPTED,
+            {
+                "org_id": org_id_raw,
+                "status": "ingested",
+                "signature_id": sig_id,
+                "domain": str(classification.domain),
+                "kind": classification.kind,
+                "surface": classification.surface,
+                "fingerprint": fingerprint,
+                "auto_heal": auto_heal_queued,
             },
         )
 
