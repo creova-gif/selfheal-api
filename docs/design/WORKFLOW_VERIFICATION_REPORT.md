@@ -10,7 +10,8 @@ Verified against the live local server (Postgres/Neon, hosted mode) on
 | First visit | `GET /` | 302 → `/start` ✅ |
 | Onboarding | `GET /start` | 200, labeled org form → `/install/link` ✅ |
 | Console sign-in (browser) | `GET /console` w/ `Accept: text/html`, no creds | 401 + branded sign-in page ✅ |
-| Key exchange | `GET /console?key=shk_*` | 302 → `/console`, HttpOnly SameSite=Strict cookie ✅ |
+| Key exchange | `POST /console/session` (form `key=`) or `GET /console?key=shk_*` (legacy) | 302 → `/console`, HttpOnly SameSite=Strict cookie ✅ |
+| Fragment link | `/console#key=shk_*` | client-side lift → POST, key never in request URL ✅ |
 | Console render | `GET /console` w/ cookie | 200, org console + Failure Intelligence ✅ |
 | Sign out | `GET /console/signout` | 302 → `/console`, `Max-Age=0` cookie ✅ |
 | Drift console | `GET /dashboard?org_id=creova-gif` w/ cookie | 200 ✅ |

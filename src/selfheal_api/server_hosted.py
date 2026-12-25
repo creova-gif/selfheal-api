@@ -2046,23 +2046,13 @@ _BILLING_NOTICES = {
 }
 
 
-def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> None:
-    """GET /console?key=shk_… — exchange an API key for a session cookie.
+def _exchange_console_key(handler: SelfHealRequestHandler, token: str) -> str | None:
+    """Validate an ``shk_*`` key and return its org_id, else None."""
+    return handler.server.hosted_store.lookup_api_key(token)
 
-    Browsers cannot send ``Authorization`` headers on navigation, so the
-    console offers a one-time key exchange: validate the key, set an
-    HttpOnly SameSite=Strict cookie, and redirect to the clean URL.
-    """
-    if not _hosted_rate_limit_allow(handler, f"console-signin:{_client_ip(handler)}"):
-        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
-        return
-    org_id = handler.server.hosted_store.lookup_api_key(token)
-    if org_id is None:
-        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
-        return
-    if _state_secret(handler) is None:
-        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
-        return
+
+def _issue_console_session(handler: SelfHealRequestHandler, org_id: str) -> None:
+    """Set the signed console-session cookie and redirect to ``/console``."""
     value = _console_cookie_value(handler, org_id)
     base = getattr(handler.server, "public_base_url", "") or ""
     secure_attr = "; Secure" if base.startswith("https://") else ""
@@ -2076,6 +2066,121 @@ def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> N
     handler.send_header("X-Request-Id", handler._get_request_id())
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
+
+
+def _handle_console_key_signin(handler: SelfHealRequestHandler, token: str) -> None:
+    """GET /console?key=shk_… — legacy key exchange for printed links.
+
+    Browsers cannot send ``Authorization`` headers on navigation, so the
+    console offers a one-time key exchange: validate the key, set an
+    HttpOnly SameSite=Strict cookie, and redirect to the clean URL.
+    New links use ``/console#key=…`` + POST ``/console/session`` so the
+    key never appears in a request URL; this GET path remains for
+    backward compatibility with already-printed links.
+    """
+    if not _hosted_rate_limit_allow(handler, f"console-signin:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    org_id = _exchange_console_key(handler, token)
+    if org_id is None:
+        _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
+        return
+    if _state_secret(handler) is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    _issue_console_session(handler, org_id)
+
+
+def _read_form_field(handler: SelfHealRequestHandler, name: str) -> str | None:
+    """Read one field from an ``application/x-www-form-urlencoded`` body."""
+    ctype = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype != "application/x-www-form-urlencoded":
+        return None
+    length = handler.headers.get("Content-Length")
+    try:
+        size = int(length) if length else 0
+    except ValueError:
+        size = 0
+    if size <= 0 or size > 8 * 1024:
+        return None
+    try:
+        raw = handler.rfile.read(size).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    values = urllib.parse.parse_qs(raw).get(name)
+    if not values:
+        return None
+    return values[0].strip()
+
+
+def _console_signin_page(error: str | None = None) -> str:
+    """Console sign-in form; posts the key so it never enters a URL."""
+    notice = ""
+    if error:
+        notice = (
+            f'<p class="ob-note" role="alert" style="color:var(--danger, #b42318)">'
+            f"{html.escape(error)}</p>"
+        )
+    return f"""
+<p style="margin-top:0">Sign in with your organization API key
+(<code>shk_*</code>) to view integration health, drift events, and
+remediation proposals.</p>
+{notice}
+<p class="ob-note">Your key is exchanged for a signed session cookie and is
+never stored by this page. New here? <a href="/start">Set up SelfHeal</a>
+first — the install flow prints your key and console link.</p>
+<form class="ob-form" id="console-signin-form" method="post"
+  action="/console/session">
+  <label class="ob-label" for="console-key">API key</label>
+  <input id="console-key" name="key" type="password" required
+    autocomplete="off" spellcheck="false"
+    placeholder="shk_…">
+  <button type="submit">Sign in</button>
+</form>
+<script>
+(function () {{
+  var m = /(?:^|[#&])key=([^&]+)/.exec(window.location.hash || "");
+  if (!m) {{ return; }}
+  window.history.replaceState(null, "", window.location.pathname);
+  var field = document.getElementById("console-key");
+  if (field) {{
+    field.value = decodeURIComponent(m[1]);
+    document.getElementById("console-signin-form").submit();
+  }}
+}})();
+</script>"""
+
+
+def _handle_console_session_post(handler: SelfHealRequestHandler) -> None:
+    """POST /console/session — form exchange of an API key for a cookie.
+
+    The sign-in form posts here so credentials travel in the request body,
+    not the URL. ``#key=…`` fragment links are lifted client-side and
+    submitted through this same path.
+    """
+    if not _hosted_rate_limit_allow(handler, f"console-signin:{_client_ip(handler)}"):
+        _json(handler, HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate_limited"})
+        return
+    token = _read_form_field(handler, "key") or ""
+    org_id = _exchange_console_key(handler, token) if token else None
+    if org_id is None:
+        if _wants_html(handler):
+            _html(
+                handler,
+                HTTPStatus.UNAUTHORIZED,
+                _onboarding_page(
+                    "Console sign-in",
+                    _console_signin_page("Invalid or revoked API key."),
+                ),
+                allow_inline_script=True,
+            )
+        else:
+            _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "invalid or revoked api key"})
+        return
+    if _state_secret(handler) is None:
+        _json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"error": "not_configured"})
+        return
+    _issue_console_session(handler, org_id)
 
 
 def _handle_console_signout(handler: SelfHealRequestHandler) -> None:
@@ -2105,24 +2210,11 @@ def _handle_console(handler: SelfHealRequestHandler, query: dict[str, list[str]]
     org_id = resolve_console_org(handler)
     if org_id is None:
         if _wants_html(handler):
-            body = """
-<p style="margin-top:0">Sign in with your organization API key
-(<code>shk_*</code>) to view integration health, drift events, and
-remediation proposals.</p>
-<p class="ob-note">Your key is exchanged for a signed session cookie and is
-never stored by this page. New here? <a href="/start">Set up SelfHeal</a>
-first — the install flow prints your key and console link.</p>
-<form class="ob-form" method="get" action="/console">
-  <label class="ob-label" for="console-key">API key</label>
-  <input id="console-key" name="key" type="password" required
-    autocomplete="off" spellcheck="false"
-    placeholder="shk_…">
-  <button type="submit">Sign in</button>
-</form>"""
             _html(
                 handler,
                 HTTPStatus.UNAUTHORIZED,
-                _onboarding_page("Console sign-in", body),
+                _onboarding_page("Console sign-in", _console_signin_page()),
+                allow_inline_script=True,
             )
         else:
             _json(handler, HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
@@ -2195,6 +2287,9 @@ def dispatch(handler: SelfHealRequestHandler) -> bool:
         return True
     if method == "GET" and path == "/install/done":
         _handle_install_done(handler)
+        return True
+    if method == "POST" and path == "/console/session":
+        _handle_console_session_post(handler)
         return True
     if method == "GET" and path == "/console/signout":
         _handle_console_signout(handler)

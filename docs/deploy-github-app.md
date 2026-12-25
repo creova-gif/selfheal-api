@@ -128,10 +128,13 @@ Re-checkout while subscribed is guarded — it routes to the portal
 instead of creating a duplicate subscription. Paid limits require an
 `active`/`trialing`/`past_due` subscription status.
 
-To exercise it in a browser: `GET /console?key=<shk_…>` exchanges the API
-key for an HttpOnly SameSite=Strict session cookie (12h), then redirects
-to `/console`. `selfheal connect` prints this URL. Note the key appears
-in the URL once — treat it like a password and don't share the link.
+To exercise it in a browser: `selfheal connect` prints
+`/console#key=<shk_…>` — the fragment never reaches the server; the
+sign-in page lifts it into `POST /console/session`, which exchanges the
+API key (sent in the request body) for an HttpOnly SameSite=Strict
+session cookie (12h) and redirects to `/console`. `GET
+/console?key=<shk_…>` remains as a legacy exchange for already-printed
+links — treat any key-bearing URL like a password and don't share it.
 
 API equivalents (bearer auth, JSON responses):
 `POST /billing/checkout-session` `{"plan": "pro"|"team"}` →

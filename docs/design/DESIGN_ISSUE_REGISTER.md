@@ -16,6 +16,6 @@ Severity: critical / high / medium / low. Status: fixed / deferred / accepted.
 | UX-10 | medium | `dashboard.py` topbar | Sign-out affordance missing; meta row cramped | Added "Sign out" action-link; gap on `.topbar-meta` | fixed |
 | UX-11 | medium | `server_hosted` install-done page | Token `<div>`/copy button lacked live-region semantics | `role="status" aria-live="polite"` on token region | fixed |
 | UX-12 | low | `site/app-created.html` | No `:focus-visible` | Added outline rule | fixed |
-| RI-1 | medium | `/console?key=` | API key traverses URL (history/logs/Referer) | Deferred — needs POST exchange or fragment-based handoff; one-time exchange + HttpOnly cookie already limits blast radius. Track for v0.8 | deferred |
+| RI-1 | medium | `/console?key=` | API key traverses URL (history/logs/Referer) | Fixed — sign-in form now POSTs to `/console/session` (key in body, never URL); printed links use `/console#key=…` fragment lifted client-side into the POST; `?key=` GET kept for backward compat with already-printed links | fixed |
 | RI-2 | low | repo | No automated visual-regression/a11y test harness | Deferred — would need Playwright/a11y deps; manual + HTTP-level verification done instead | deferred |
 | RI-3 | info | `db.py` | Postgres `IdleInTransactionSessionTimeout` crashed `/dashboard` | Fixed earlier this session: autocommit + explicit txn scoping in `execute`/`executemany`/`commit`/`rollback` | fixed |

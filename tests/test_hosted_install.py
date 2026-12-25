@@ -347,7 +347,7 @@ def test_console_signin_page_for_browsers() -> None:
         )
         assert status == 401
         text = body.decode("utf-8")
-        assert 'action="/console"' in text
+        assert 'action="/console/session"' in text
         assert 'name="key"' in text
         assert "shk_" in text
 
@@ -374,6 +374,69 @@ def test_console_signout_clears_cookie() -> None:
         assert status == 302
         assert headers["Location"] == "/console"
         assert "Max-Age=0" in headers["Set-Cookie"]
+
+
+def _post_form(
+    url: str, fields: dict[str, str], headers: dict[str, str] | None = None
+) -> tuple[int, dict[str, str], bytes]:
+    body = urllib.parse.urlencode(fields).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            **(headers or {}),
+        },
+        method="POST",
+    )
+    try:
+        with _OPENER.open(req, timeout=5.0) as resp:
+            return resp.status, dict(resp.headers.items()), resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers.items()), exc.read()
+
+
+def test_console_session_post_exchanges_key() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        _key_id, api_key = server.hosted_store.issue_api_key("acme")
+        status, headers, _ = _post_form(
+            f"{base}/console/session",
+            {"key": api_key},
+            headers={"Accept": "text/html"},
+        )
+        assert status == 302
+        assert headers["Location"] == "/console"
+        assert "selfheal_console=" in headers["Set-Cookie"]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, body = _get(f"{base}/console", headers={"Cookie": cookie})
+        assert status == 200
+        assert "acme" in body.decode("utf-8")
+
+
+def test_console_session_post_rejects_bad_key() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, body = _post_form(
+            f"{base}/console/session",
+            {"key": "shk_bogus"},
+            headers={"Accept": "text/html"},
+        )
+        assert status == 401
+        text = body.decode("utf-8")
+        assert "Invalid or revoked API key" in text
+        assert 'action="/console/session"' in text
+
+
+def test_console_session_post_json_error_without_html() -> None:
+    config = ServerConfig()
+    with _running_server(config) as (server, base):
+        _configure_hosted(server)
+        status, _, body = _post_form(f"{base}/console/session", {"key": "shk_bogus"})
+        assert status == 401
+        assert json.loads(body.decode("utf-8"))["error"] == "invalid or revoked api key"
 
 
 def _console_cookie_for(server: SelfHealHTTPServer, base: str, org: str) -> str:
